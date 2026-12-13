@@ -16,39 +16,51 @@ machine from the pinned tarballs in `internal/wasm/README.md`
 (MozJPEG `66b1b8d6…`, CMake 3.31.9 aarch64 `09b7127b…`;
 `-DCMAKE_BUILD_TYPE=Release -DWITH_SIMD=OFF -DENABLE_SHARED=OFF
 -DPNG_SUPPORTED=OFF -DWITH_TURBOJPEG=OFF`, target `cjpeg-static`).
-One warm-up encode each, then the minimum of 3 timed encodes. Both
-outputs are byte-identical (915,223 bytes,
+One warm-up encode each, then 3 interleaved wasm/native pairs with
+alternating order; the gate compares the minimum wasm time with the
+minimum native time, and every sample is logged. Both outputs are
+byte-identical (915,223 bytes,
 SHA-256 `56cfd717bee63d741276b23395cfabf7b90a2dd1c92566b806530ab16bb8afd1`),
 so the timings are comparable. Machine: linux/arm64, 8 vCPUs, an
-Android device under Termux/proot. The runs below used blocked
-sampling (3 wasm encodes, then 3 native); the test now interleaves
-wasm/native pairs with alternating order so load or thermal drift
-hits both sides in the same window. The native comparator was built
+Android device under Termux/proot (DVFS and big.LITTLE scheduling
+add ±30% sample noise). The native comparator was built
 `-DWITH_SIMD=OFF` to match the wasm recipe; a stock SIMD native build
 would likely be faster, so this choice is conservative (it, if
 anything, understates the ratio).
 
+Shared-machine runs (blocked sampling — all wasm, then all native —
+while other sessions ran Chromium/Playwright workloads; absolute
+times inflated roughly 1.6×, superseded by the quiet runs below):
+
 | Run | wasm (min of 3) | native 4.1.1 (min of 3) | Ratio |
 | --- | --- | --- | --- |
-| 1 | 16.66 s | 4.80 s | **3.47×** |
-| 2 | 19.51 s | 4.86 s | **4.01×** |
+| shared 1 | 16.66 s | 4.80 s | 3.47× |
+| shared 2 | 19.51 s | 4.86 s | 4.01× |
 
-## Verdict: provisional exceedance — quiet rerun needed (#9)
+Quiet interleaved runs (other sessions idle), all samples:
 
-Both runs exceed the ≤ 3× gate, but they were measured on a shared
-machine (other sessions running Chromium/Playwright workloads;
-sustained encodes on a phone also risk thermal throttling, and
-`/proc/loadavg` inside proot is a bind-mounted fake, so load was not
-observable). Native time was stable (~4.8 s) while wasm time varied
-(16.7–19.5 s), which is consistent with contention biasing the wasm
-block. These numbers therefore do **not** establish that the gate
-fails — nor that it passes. Tracked as #9: rerun the interleaved
-test on an idle machine, then decide per ADR 0001 ("we revisit this
-if a 24 MP encode in milestone 2 takes more than 3× as long") before
-shipping v0.1.0. Options to consider at that point, none taken here:
+| Run | Pair ratios (wasm/native) | wasm min | native min | Ratio of mins |
+| --- | --- | --- | --- | --- |
+| quiet 1 | 2.71×, 4.24×\*, 2.62× | 10.08 s | 2.81 s\* | **3.58× (fail)** |
+| quiet 2 | 3.20×, 3.32×, 2.94× | 10.52 s | 3.58 s | **2.94× (pass)** |
 
-- Amend ADR 0001 to accept ~3.5–4× on arm64 (absolute time is
-  ~17–20 s for 24 MP), with an x86_64 measurement for comparison.
+\* Quiet 1 pair 2 has an outlier native sample (2.81 s vs ~3.85 s in
+its sibling pairs) that sets the native minimum.
+
+## Verdict: borderline ≈3× — maintainer decision needed (#9)
+
+On a quiet machine the ratio straddles the gate: the two quiet runs
+disagree under the test's ratio-of-mins criterion (3.58× fail driven
+by the outlier, 2.94× pass), and the median of all six pair ratios
+is ≈3.1×. Absolute times are ~10–12 s (wasm) vs ~3.6–3.9 s (native
+typical). This is neither a trustworthy pass nor a trustworthy
+fail — the honest summary is "≈3×, at the gate, on this arm64
+device". Per ADR 0001 ("we revisit this if a 24 MP encode in
+milestone 2 takes more than 3× as long"), #9 tracks the decision
+needed before shipping v0.1.0. Options to consider, none taken here:
+
+- Amend ADR 0001 to accept ≈3× on arm64, with an x86_64 measurement
+  for comparison.
 - Repeat the measurement on x86_64 — the wazero compiler backend
   differs per architecture, so this result may not transfer.
 - Revisit encoder settings only as a product decision: any change
@@ -57,5 +69,5 @@ shipping v0.1.0. Options to consider at that point, none taken here:
   in one path only.
 
 The test is opt-in (`MOZJPEG_BENCHMARK_24MP=1`) because it needs a
-native MozJPEG 4.1.1 binary and takes ~2 minutes; `go test ./...`
+native MozJPEG 4.1.1 binary and takes ~1 minute; `go test ./...`
 skips it.
