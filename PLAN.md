@@ -1,8 +1,8 @@
 # mozjpeg-cli implementation plan
 
-**Status:** Draft for review. No code, dependency installation, wasm build or release starts until the review gate below is cleared.
+**Status:** Approved for build. Review gate cleared on 13 December 2026.
 
-**Working name:** repository `mozjpeg-cli`, binary `mozjpeg`.
+**Name:** repository `mozjpeg-cli` (`github.com/charlesroper/mozjpeg-cli`), binary `mozjpeg`.
 
 ## Review gate
 
@@ -18,13 +18,13 @@ Do not do any of the following before the review is complete:
 
 Wait until all three boxes are ticked:
 
-- [ ] Charles has reviewed this plan with a more powerful frontier model.
-- [ ] The review findings are recorded in the table below.
-- [ ] Charles has approved the plan or approved a revised version.
+- [x] Charles has reviewed this plan with a more powerful frontier model.
+- [x] The review findings are recorded in the table below.
+- [x] Charles has approved the plan or approved a revised version.
 
 | Date | Reviewer | Decision | Notes |
 |---|---|---|---|
-| | | | |
+| 2026-12-13 | Charles + frontier model | Approved (revised) | Settled all 10 open decisions; recorded ADRs 0001–0003; deferred `jpegtran` to `#1`; dropped `--` and `--wasm`; switched to in-memory WASI stdin/stdout (no mounts); excluded `APP14`; added 100 MP cap, `0644` output perms, Windows `--force` rename handling, and `wasi-libc` notice. |
 
 ## Name
 
@@ -41,7 +41,7 @@ Alternatives considered:
 
 A GitHub name search on 13 December 2026 found no exact `mozjpeg-cli` repository. The recommendation is to keep the generic name because it is clear, searchable and accurate. The README carries the "unofficial" disclaimer that the name alone cannot.
 
-The module path is provisionally `github.com/charlesroper/mozjpeg-cli`. Confirm the final repository owner and name before the first code commit. A rename before the build changes only the repository path and module path.
+The module path is `github.com/charlesroper/mozjpeg-cli` and the binary name is `mozjpeg` (confirmed during plan review).
 
 ## What this is
 
@@ -91,16 +91,17 @@ mozjpeg -o - input.png > output.jpg
 | `--background` | `#ffffff` | Colour used to flatten alpha. |
 | `--strip` | Off | Drop metadata instead of preserving it. |
 | `--force` | Off | Allow overwriting an existing output file. |
-| `--wasm` | Embedded | Use an external `cjpeg.wasm` for testing. |
-| `--` | None | Pass remaining arguments directly to cjpeg. |
-| `-version` | None | Print tool, MozJPEG, wazero and wasm versions. |
+| `--version` | None | Print tool, MozJPEG, wazero and wasm versions. |
 | `-h`, `--help` | None | Print usage. |
+
+Flags are parsed with `github.com/spf13/pflag`, so flags may appear before or after the input path.
 
 ### Behaviour
 
 - If `--output` is omitted, replace the input extension with `.jpg`. If the input is already `.jpg` or `.jpeg`, use `<base>.mozjpeg.jpg` to avoid overwriting the source.
+- Reject `--progressive` and `--baseline` passed together as a usage error.
 - Refuse to overwrite an existing output file unless `--force` is set.
-- Read from stdin when the input is `-`. Stage stdin through a temporary file so cjpeg still receives a seekable file.
+- Read from stdin when the input is `-`. If `--output` is omitted with `-` input, write to stdout (`-`). Refuse to write raw binary JPEG to a terminal (TTY) with a usage error.
 - Write to stdout when the output is `-`. Diagnostics always go to stderr.
 - Exit with `0` on success, `1` for a usage error and `2` for a read, decode or encode error.
 - Print no progress output by default. A future `--verbose` flag can add encoder diagnostics.
@@ -120,20 +121,17 @@ testdata/                  small image fixtures
 ### Data flow
 
 1. Parse flags and validate the input and output paths.
-2. Detect the input format and decode it to 8-bit pixels.
-3. Flatten alpha onto the background colour.
-4. Write a binary PPM or PGM file to a temporary directory.
-5. Run the embedded `cjpeg.wasm` through wazero with the temporary directory mounted.
+2. Detect the input format and check dimensions via `image.DecodeConfig` against a fixed 100 MP cap before decoding.
+3. Decode the input to 8-bit pixels (or validate PPM/PGM pass-through).
+4. Flatten alpha onto the background colour, and apply EXIF orientation if `--strip` is set.
+5. Encode pixels as binary PPM or PGM in memory and pipe them to the embedded `cjpeg.wasm` through WASI stdin, reading the JPEG from WASI stdout (ADR 0003).
 6. Verify that the output starts with a JPEG SOI marker and ends with EOI.
-7. Copy permitted metadata segments from the source to the output.
-8. Write the result to the destination through a temporary file and rename.
-9. Remove the temporary directory.
+7. Copy permitted metadata segments from the source to the output (unless `--strip` is set).
+8. Write the result to stdout or to the destination via a temporary file created in the destination directory, `chmod` to `0644`, and rename (handling Windows overwrite-on-rename when `--force` is set).
 
-### Why temporary files
+### In-memory WASI I/O (ADR 0003)
 
-Wazero file mounts are already proven in picrunch. cjpeg also expects file paths and may seek while reading. Staging through a temporary directory avoids uncertainty around stdin behaviour and keeps error handling simple. Stdin and stdout are still supported at the CLI boundary by staging them through the same temporary directory.
-
-The temporary directory is the only host path mounted into the wasm sandbox. Mount it read-write. Pass guest paths such as `/work/input.ppm` and `/work/output.jpg`. Do not expose the user's filesystem beyond that directory.
+Because the Go wrapper already decodes the input in memory, pixels are piped to `cjpeg.wasm` through WASI stdin and the encoded JPEG is read from WASI stdout. No host directories are mounted into the WASI sandbox, eliminating guest path mapping, Windows path issues, and temporary-directory cleanup. Milestone 2's first test verifies that `cjpeg`'s PPM reader works non-seekably over stdin.
 
 ### WebAssembly runner
 
@@ -171,7 +169,7 @@ Preserve EXIF orientation by default. When `--strip` is set and the source orien
 
 ### Metadata
 
-Preserve APP1 (EXIF and XMP), APP2 (ICC), APP13 (IPTC) and APP14 (Adobe) segments from JPEG input. Do not copy the source APP0 JFIF segment because cjpeg writes its own.
+Preserve APP1 (EXIF and XMP), APP2 (ICC) and APP13 (IPTC) segments from JPEG input. Do not copy APP0 (JFIF) or APP14 (Adobe): cjpeg writes its own framing, and copying a source APP14 colour-transform marker onto cjpeg's YCbCr output can corrupt colours.
 
 For PNG input, preserve `iCCP` and `eXIf` chunks where present. Warn about any other metadata that cannot be carried into JPEG.
 
@@ -189,17 +187,18 @@ Build `cjpeg.wasm` from pinned upstream sources:
 
 - MozJPEG `v4.1.1`.
 - wasi-sdk `wasi-sdk-35`.
+- CMake `3.31.9`.
 - CMake target `cjpeg-static`.
 - `-DBUILD=wasm`, fixed build stamps and `SOURCE_DATE_EPOCH`.
 - `llvm-strip` the result.
 
 Picrunch is a separate local image optimiser that already runs these modules with wazero. Its workflow at `.github/workflows/wasi.yml` builds them and is the reference recipe. Reuse it with attribution.
 
-Commit the stripped `cjpeg.wasm` under `internal/wasm/` so a fresh clone can build without network access. Record its SHA-256 and the source commit in `internal/wasm/README.md`. CI rebuilds the module and compares the hash. If the build is not byte-reproducible, CI must at least run the checked-in module through the test suite and publish the build recipe.
+Commit the stripped `cjpeg.wasm` under `internal/wasm/` so a fresh clone can build offline and `go install …@latest` works (ADR 0002). Record its SHA-256 and the pinned sources in `internal/wasm/README.md`. CI rebuilds the module from the pinned sources and fails on any hash difference.
 
 The picrunch reference `cjpeg.wasm` build has PNG support disabled. That is acceptable because the Go wrapper decodes PNG and feeds PPM. Do not rebuild MozJPEG with libpng unless a measured reason appears.
 
-`jpegtran.wasm` is out of scope for version 1. The same workflow can build it for the later lossless mode.
+`jpegtran.wasm` is deferred to version 0.2.0 (tracked in issue `#1`). The same workflow can build it for the later lossless mode.
 
 ## Cross-platform builds
 
@@ -207,7 +206,7 @@ The picrunch reference `cjpeg.wasm` build has PNG support disabled. That is acce
 |---|---|---|
 | Linux | amd64, arm64 | Static binary, works on glibc and musl. |
 | macOS | amd64, arm64 | Separate binaries. Universal binary optional later. |
-| Windows | amd64, arm64 | arm64 only if CI and smoke tests pass. |
+| Windows | amd64 | Five targets total; `windows/arm64` deferred. |
 
 Build settings:
 
@@ -294,47 +293,47 @@ Optional distribution after version 1:
 
 ## Licensing
 
-The project needs its own licence before the first release. MIT or BSD-3-Clause are both suitable. MozJPEG, wazero and any other dependency keep their own licences.
+This project uses the **MIT** licence (`Copyright (c) 2026 charlesroper`). MozJPEG, wazero, pflag and wasi-libc keep their own licences.
 
 Ship:
 
-- `LICENSE` for this project.
-- `THIRD_PARTY_NOTICES` with MozJPEG, wazero and pflag notices.
-- The MozJPEG and wasi-sdk source URLs and versions used for the wasm build.
+- `LICENSE` (MIT) for this project.
+- `THIRD_PARTY_NOTICES` with MozJPEG (IJG / BSD-3 / zlib), wazero (Apache-2.0), pflag (BSD-3-Clause) and wasi-libc / wasi-sdk (Apache-2.0 with LLVM Exception + MIT/BSD) notices.
+- The MozJPEG, wasi-sdk and CMake source URLs and versions used for the wasm build.
 
 ## Security
 
-- The wasm module is trusted and embedded. There is no runtime download.
-- The WASI sandbox exposes only the temporary work directory.
+- The wasm module is trusted and embedded. There is no runtime download and no `--wasm` CLI override.
+- The WASI sandbox mounts zero host directories (stdin and stdout only).
 - No network access is available to the module.
 - Release checksums let users verify downloads.
 - Fuzz the marker parser before version 1.
-- Treat image dimensions and memory use as untrusted input. Add a configurable pixel limit if large-image denial of service becomes a concern.
+- Treat image dimensions and memory use as untrusted input: enforce a fixed 100 MP cap via `image.DecodeConfig` before decoding (exit code 2 on violation).
 
 ## Risks and trade-offs
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| WebAssembly is slower than native MozJPEG | Longer encodes, especially for large images | Measure on 12 MP and 24 MP images. Document the result. Keep native builds as a future option. |
+| WebAssembly is slower than native MozJPEG | Longer encodes, especially for large images | Benchmark 24 MP in milestone 2; gate is ≤ 3× native `cjpeg` 4.1.1 (ADR 0001). Document timings in README. |
 | Binary size grows with wazero | Larger download | Measure a stripped build. Accept a few MB if it buys portability. |
-| Metadata handling is complex | Data loss or wrong colours | Preserve by default, test fixtures, `--strip` is explicit. |
+| Metadata handling is complex | Data loss or wrong colours | Preserve APP1/APP2/APP13 + PNG `iCCP`/`eXIf`, exclude APP14, test fixtures, `--strip` is explicit. |
 | macOS Gatekeeper and Windows SmartScreen warn | Users may distrust the binary | Sign and notarise later, or document the warnings. |
-| WebAssembly build is not reproducible | Supply-chain risk | Pin sources, publish hashes, verify in CI. |
-| Windows path handling in WASI | Encode failures | Use guest paths and test on a Windows runner. |
+| WebAssembly build is not reproducible | Supply-chain risk | Pin sources, commit module, fail CI on any rebuild hash mismatch (ADR 0002). |
+| Windows file overwrite and permissions | Encode or rename failures | No WASI host mounts (ADR 0003); handle Windows overwrite-on-rename for `--force` and `chmod` temp files to `0644`. |
 | Mixed colour profiles | Wrong colours | Preserve ICC and do not convert pixels. |
 
-## Open decisions for review
+## Open decisions for review (resolved)
 
-1. Is wazero with an embedded `cjpeg.wasm` the right trade-off against native cgo builds?
-2. Is temporary-file staging the right choice for version 1, or should stdin and stdout be first-class?
-3. Should the CLI use `pflag` or the standard library `flag` package?
-4. Is quality 85 with progressive and 4:2:0 the right default?
-5. Should metadata preservation include PNG `iCCP` and `eXIf` in version 1, or move to version 1.1?
-6. The plan recommends committing the wasm module. Is that acceptable, or should CI build it only for releases?
-7. Is Windows arm64 in scope for version 1?
-8. Which project licence should be used?
-9. Confirm the name `mozjpeg-cli` and binary `mozjpeg`; the alternatives and the availability check are recorded above.
-10. Should version 1 include a `jpegtran` lossless mode, or defer it?
+1. **wazero + embedded `cjpeg.wasm`:** Yes, with a ≤ 3× native 24 MP benchmark gate in milestone 2 (`docs/adr/0001-embedded-wasm-via-wazero.md`).
+2. **Temp-file staging vs stdin/stdout:** In-memory WASI stdin/stdout, no host mounts (`docs/adr/0003-stdin-stdout-no-mounts.md`); stdin with omitted `-o` writes to stdout with a TTY guard.
+3. **`pflag` vs stdlib `flag`:** `spf13/pflag` (consistent `--version`, flags anywhere). Dependency policy added to `AGENTS.md`.
+4. **Defaults:** Quality `85`, progressive, `4:2:0`; reject `--progressive` + `--baseline` together.
+5. **Metadata in v1:** Preserve JPEG `APP1`/`APP2`/`APP13` (exclude `APP14`) and PNG `iCCP`/`eXIf`, with auto-orient on `--strip`.
+6. **Commit wasm module:** Yes, with strict CI rebuild hash verification (`docs/adr/0002-commit-the-wasm-module.md`).
+7. **Windows arm64:** Out of scope for v0.1.0 (5 targets total).
+8. **Project licence:** MIT (`THIRD_PARTY_NOTICES` includes `wasi-libc`).
+9. **Name:** Confirmed as `charlesroper/mozjpeg-cli` and binary `mozjpeg`.
+10. **`jpegtran` lossless mode:** Deferred to v0.2.0 (tracked in issue `#1`).
 
 ## Milestones
 
@@ -353,7 +352,7 @@ Ship:
 - Metadata, ICC and orientation behave as described.
 - `--strip`, `--force`, stdin and stdout work as described.
 - Unit, integration, golden and fuzz tests pass.
-- CI verifies the checked-in wasm checksum and rebuilds it where the build is reproducible.
+- CI rebuilds the wasm module from pinned sources and fails if the SHA-256 differs from the checked-in copy.
 - Release artefacts and checksums are published.
 - README documents installation, usage, defaults and limitations.
 - The licence and third-party notices are present.
