@@ -34,6 +34,10 @@ jobs:
           rebuilt=$(sha256sum "$RUNNER_TEMP/cjpeg.wasm")
           echo "committed: $committed"
           echo "rebuilt:   $rebuilt"
+          if ! grep -qF "${rebuilt%% *}" internal/wasm/README.md; then
+            echo "internal/wasm/README.md does not record the rebuilt hash; update it and commit" >&2
+            exit 1
+          fi
           if [[ "${committed%% *}" != "${rebuilt%% *}" ]]; then
             echo "cjpeg.wasm hash mismatch: rebuild internal/wasm/cjpeg.wasm with internal/wasm/build.sh and commit the result" >&2
             exit 1

@@ -2,9 +2,8 @@
 
 `cjpeg.wasm` is the stripped MozJPEG `cjpeg` encoder compiled to WASI
 Preview 1 and committed to the repository (ADR 0002), so a fresh clone
-builds offline and `go install …@latest` works. It is embedded by the Go
-code in this package (ticket #4); nothing else in this directory is a Go
-source file's business.
+builds offline and `go install …@latest` works. The Go code in this
+package will embed it (ticket #4).
 
 SHA-256 of the committed module:
 
@@ -26,6 +25,13 @@ recipe; the hash above matches picrunch's published module byte for byte.
 | CMake | `3.31.9` | `https://cmake.org/files/v3.31/cmake-3.31.9-linux-<arch>.tar.gz` | x86_64: `312d78e0b7c5c9b4a97a87a46c3e525aa84895fe8135c238c4616bba73dc9518`; aarch64: `09b7127b09e3d3ed5fa894f4e59f6a01112f267da6acc4249e46dba97b14afcb` |
 
 `<arch>` follows the build host: `x86_64`/`x86_64` or `arm64`/`aarch64`.
+The exact archive URLs are:
+
+- `https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz`
+- `https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-arm64-linux.tar.gz`
+- `https://cmake.org/files/v3.31/cmake-3.31.9-linux-x86_64.tar.gz`
+- `https://cmake.org/files/v3.31/cmake-3.31.9-linux-aarch64.tar.gz`
+- `https://github.com/mozilla/mozjpeg/archive/refs/tags/v4.1.1.tar.gz`
 The x86_64 pins match picrunch's; the arm64 pins are the wasi-sdk GitHub
 release asset digest and cmake.org's `cmake-3.31.9-SHA-256.txt` entry.
 Both host builds produce the same `cjpeg.wasm` hash above.
@@ -44,6 +50,8 @@ feeds `cjpeg` PPM over stdin (ADR 0003). `jpegtran.wasm` is deferred to
 v0.2.0 (issue #1).
 
 ## Rebuilding
+
+Linux hosts only (the pinned toolchains are the linux archives):
 
 ```sh
 ./internal/wasm/build.sh /path/to/work-dir internal/wasm/cjpeg.wasm

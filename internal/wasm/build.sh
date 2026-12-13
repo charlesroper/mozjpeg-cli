@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Rebuild the stripped cjpeg.wasm from pinned sources. Recipe reused from
 # picrunch's .github/workflows/wasi.yml (mozjpeg job); see README.md.
-# Usage: build.sh <work-dir> <output-wasm>
+# Usage: build.sh <work-dir> <output-wasm> (Linux hosts only: the pinned
+# wasi-sdk and CMake archives are the linux builds)
 set -euo pipefail
+if [[ "$(uname -s)" != Linux ]]; then
+  echo "build.sh supports Linux hosts only (got $(uname -s))" >&2
+  exit 1
+fi
 
 MOZJPEG_VERSION="v4.1.1"
 MOZJPEG_SHA256="66b1b8d6b55d263f35f27f55acaaa3234df2a401232de99b6d099e2bb0a9d196"
@@ -36,6 +41,12 @@ out="${2:?usage: build.sh <work-dir> <output-wasm>}"
 case "$work" in /*) ;; *) work="$PWD/$work" ;; esac
 case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
 mkdir -p "$work" "$(dirname "$out")"
+
+# Rebuild from scratch: drop anything a previous run left in the work dir.
+rm -rf "$work/build" "$work/wasi-sdk.tar.gz" "$work/cmake.tar.gz" "$work/mozjpeg.tar.gz" \
+  "$work/wasi-sdk-${WASI_SDK_VERSION}-${WASI_SDK_ARCH}-linux" \
+  "$work/cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}" \
+  "$work/mozjpeg-${MOZJPEG_VERSION#v}"
 
 fetch() { # fetch <file> <url> <sha256>
   curl -fsSL -o "$work/$1" "$2"
