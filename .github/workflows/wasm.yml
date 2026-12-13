@@ -1,0 +1,41 @@
+name: Wasm module
+
+# Rebuild cjpeg.wasm from the pinned sources in internal/wasm/build.sh
+# and fail if its SHA-256 differs from the committed module (ADR 0002).
+
+on:
+  pull_request:
+    paths:
+      - "internal/wasm/**"
+      - ".github/workflows/wasm.yml"
+  push:
+    branches: [main]
+    paths:
+      - "internal/wasm/**"
+      - ".github/workflows/wasm.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  cjpeg:
+    runs-on: ubuntu-latest
+    steps:
+      # No persisted checkout credentials: the build step compiles
+      # upstream code, so the token stays out of it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rebuild cjpeg.wasm and compare hashes
+        run: |
+          set -euo pipefail
+          ./internal/wasm/build.sh "$RUNNER_TEMP/wasi-build" "$RUNNER_TEMP/cjpeg.wasm"
+          committed=$(sha256sum internal/wasm/cjpeg.wasm)
+          rebuilt=$(sha256sum "$RUNNER_TEMP/cjpeg.wasm")
+          echo "committed: $committed"
+          echo "rebuilt:   $rebuilt"
+          if [[ "${committed%% *}" != "${rebuilt%% *}" ]]; then
+            echo "cjpeg.wasm hash mismatch: rebuild internal/wasm/cjpeg.wasm with internal/wasm/build.sh and commit the result" >&2
+            exit 1
+          fi
+          echo "cjpeg.wasm hash matches the committed module"
