@@ -5,6 +5,8 @@ import (
 	"image"
 	_ "image/jpeg"
 	"io"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -22,21 +24,9 @@ func ppmP6(w, h int) []byte {
 	}
 	var b bytes.Buffer
 	b.WriteString("P6\n")
-	b.WriteString(itoa(w) + " " + itoa(h) + "\n255\n")
+	b.WriteString(strconv.Itoa(w) + " " + strconv.Itoa(h) + "\n255\n")
 	b.Write(pix)
 	return b.Bytes()
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits []byte
-	for n > 0 {
-		digits = append([]byte{byte('0' + n%10)}, digits...)
-		n /= 10
-	}
-	return string(digits)
 }
 
 func TestEncodePPMOverNonSeekableStdin(t *testing.T) {
@@ -95,7 +85,13 @@ func TestRunnerRejectsCorruptModule(t *testing.T) {
 }
 
 func TestRunnerAcceptsInjectedModuleBytes(t *testing.T) {
-	r, err := NewRunner(ModuleBytes())
+	// Inject the module as read from disk, as a CI-rebuilt module
+	// would be supplied, rather than the embedded copy.
+	module, err := os.ReadFile("cjpeg.wasm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewRunner(module)
 	if err != nil {
 		t.Fatalf("NewRunner(ModuleBytes()): %v", err)
 	}

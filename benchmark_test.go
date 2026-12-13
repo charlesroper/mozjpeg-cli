@@ -73,19 +73,37 @@ func Test24MPBenchmarkGate(t *testing.T) {
 		t.Fatalf("native warm-up encode: %v", err)
 	}
 
+	// Interleave wasm/native pairs (alternating order) so machine
+	// load or thermal drift hits both sides in the same time window
+	// instead of biasing one blocked run.
 	const runs = 3
-	wasmMin := minDuration(t, "wasm", runs, runWasm)
-	nativeMin := minDuration(t, "native", runs, runNative)
+	var wasmSamples, nativeSamples []time.Duration
+	var wasmOut, nativeOut []byte
+	timeOne := func(name string, fn func() ([]byte, error)) ([]byte, time.Duration) {
+		start := time.Now()
+		out, err := fn()
+		d := time.Since(start)
+		if err != nil {
+			t.Fatalf("%s encode: %v", name, err)
+		}
+		return out, d
+	}
+	for i := 0; i < runs; i++ {
+		var wasmDur, nativeDur time.Duration
+		if i%2 == 0 {
+			wasmOut, wasmDur = timeOne("wasm", runWasm)
+			nativeOut, nativeDur = timeOne("native", runNative)
+		} else {
+			nativeOut, nativeDur = timeOne("native", runNative)
+			wasmOut, wasmDur = timeOne("wasm", runWasm)
+		}
+		wasmSamples = append(wasmSamples, wasmDur)
+		nativeSamples = append(nativeSamples, nativeDur)
+		t.Logf("sample %d: wasm %v, native %v (pair ratio %.2fx)", i+1, wasmDur, nativeDur, float64(wasmDur)/float64(nativeDur))
+	}
+	wasmMin, nativeMin := minOf(wasmSamples), minOf(nativeSamples)
 
 	// Outputs must match for the timings to be comparable.
-	wasmOut, err := runWasm()
-	if err != nil {
-		t.Fatalf("wasm encode: %v", err)
-	}
-	nativeOut, err := runNative()
-	if err != nil {
-		t.Fatalf("native encode: %v", err)
-	}
 	wasmHash := sha256.Sum256(wasmOut)
 	nativeHash := sha256.Sum256(nativeOut)
 	if wasmHash != nativeHash {
@@ -103,15 +121,10 @@ func Test24MPBenchmarkGate(t *testing.T) {
 	}
 }
 
-func minDuration(t *testing.T, name string, runs int, fn func() ([]byte, error)) time.Duration {
-	t.Helper()
-	best := time.Duration(1<<63 - 1)
-	for i := 0; i < runs; i++ {
-		start := time.Now()
-		if _, err := fn(); err != nil {
-			t.Fatalf("%s encode run %d: %v", name, i+1, err)
-		}
-		if d := time.Since(start); d < best {
+func minOf(ds []time.Duration) time.Duration {
+	best := ds[0]
+	for _, d := range ds[1:] {
+		if d < best {
 			best = d
 		}
 	}

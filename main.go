@@ -33,6 +33,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) i
 	fs.SortFlags = false
 	quality := fs.IntP("quality", "q", 85, "JPEG quality (1-100)")
 	output := fs.StringP("output", "o", "", "output JPEG path ('-' for stdout); default: input name with .jpg extension, or stdout for '-' input")
+	force := fs.Bool("force", false, "overwrite an existing output file")
 	help := fs.BoolP("help", "h", false, "show help")
 	fs.Usage = func() {}
 
@@ -87,7 +88,18 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) i
 		return 1
 	}
 
-	if _, _, err := parseBinaryPPM(data); err != nil {
+	outPath := *output
+	if outPath == "" && !toStdout {
+		outPath = defaultOutput(input)
+	}
+	if !toStdout && !*force {
+		if _, err := os.Stat(outPath); err == nil {
+			fmt.Fprintf(stderr, "mozjpeg: refusing to overwrite existing file %s (use --force or a different --output)\n", outPath)
+			return 2
+		}
+	}
+
+	if _, _, err := parseBinaryPNM(data); err != nil {
 		fmt.Fprintf(stderr, "mozjpeg: %v\n", err)
 		return 2
 	}
@@ -106,15 +118,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) i
 		return 0
 	}
 
-	outPath := *output
-	if outPath == "" {
-		outPath = defaultOutput(input)
-	}
-	if _, err := os.Stat(outPath); err == nil {
-		fmt.Fprintf(stderr, "mozjpeg: refusing to overwrite existing file %s (remove it or use a different --output)\n", outPath)
-		return 2
-	}
-	// shortcut: plain write for this tracer slice; atomic temp-file+rename lands with the full CLI contract.
+	// shortcut: plain write for this tracer slice; atomic temp-file+rename lands with the full CLI contract (#5).
 	if err := os.WriteFile(outPath, jpeg, 0644); err != nil {
 		fmt.Fprintf(stderr, "mozjpeg: write %s: %v\n", outPath, err)
 		return 2
@@ -132,11 +136,13 @@ func defaultOutput(input string) string {
 	}
 }
 
-// parseBinaryPPM validates a binary PPM (P6) or PGM (P5) stream and
+const maxPixels = 100_000_000
+
+// parseBinaryPNM validates a binary PPM (P6) or PGM (P5) stream and
 // returns its dimensions. The raster must be complete; trailing bytes
 // are ignored, matching cjpeg's reader. Comments (# to end of line)
-// are allowed between header tokens.
-func parseBinaryPPM(data []byte) (width, height int, err error) {
+// are allowed between header tokens, including after maxval.
+func parseBinaryPNM(data []byte) (width, height int, err error) {
 	i := 0
 	next := func() (string, error) {
 		for i < len(data) {
@@ -200,15 +206,21 @@ func parseBinaryPPM(data []byte) (width, height int, err error) {
 	if maxval > 65535 {
 		return 0, 0, fmt.Errorf("invalid PPM/PGM: maxval %d exceeds 65535", maxval)
 	}
-	// Exactly one whitespace character separates maxval from the raster
-	// (CRLF counts as one line ending, as cjpeg's reader accepts).
+	if uint64(width)*uint64(height) > maxPixels {
+		return 0, 0, fmt.Errorf("invalid PPM/PGM: %dx%d exceeds the 100 megapixel limit", width, height)
+	}
+	// Exactly one whitespace character separates maxval from the raster;
+	// a comment starting right after maxval runs to end of line, which
+	// then acts as the separator.
+	if i < len(data) && data[i] == '#' {
+		for i < len(data) && data[i] != '\n' {
+			i++
+		}
+	}
 	if i >= len(data) || !isSpace(data[i]) {
 		return 0, 0, fmt.Errorf("invalid PPM/PGM: missing raster separator after maxval")
 	}
 	i++
-	if data[i-1] == '\r' && i < len(data) && data[i] == '\n' {
-		i++
-	}
 	bytesPerSample := 1
 	if maxval >= 256 {
 		bytesPerSample = 2

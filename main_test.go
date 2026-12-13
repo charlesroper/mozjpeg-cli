@@ -6,27 +6,16 @@ import (
 	_ "image/jpeg"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func ppmBinary(magic string, w, h int, pix []byte) []byte {
 	var b bytes.Buffer
-	b.WriteString(magic + "\n" + itoa(w) + " " + itoa(h) + "\n255\n")
+	b.WriteString(magic + "\n" + strconv.Itoa(w) + " " + strconv.Itoa(h) + "\n255\n")
 	b.Write(pix)
 	return b.Bytes()
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits []byte
-	for n > 0 {
-		digits = append([]byte{byte('0' + n%10)}, digits...)
-		n /= 10
-	}
-	return string(digits)
 }
 
 func rgbPix(w, h int) []byte {
@@ -88,6 +77,25 @@ func TestRunEncodesPGMFromStdinToStdout(t *testing.T) {
 	}
 }
 
+func TestRunAcceptsHeaderEdgeCases(t *testing.T) {
+	cases := map[string][]byte{
+		"comment after maxval":   append([]byte("P6\n2 1\n255# hello\n"), rgbPix(2, 1)...),
+		"comment between tokens": append([]byte("P6\n# a comment\n2 1\n255\n"), rgbPix(2, 1)...),
+		"CRLF header":            append([]byte("P6\r\n2 1\r\n255\r\n"), rgbPix(2, 1)...),
+		// Separator is a lone CR; the 0x0A after it is the first raster byte.
+		"CR separator, LF raster byte": append([]byte("P6\n1 1\n255\r"), '\n', 0, 0),
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := Run([]string{"-"}, bytes.NewReader(in), &stdout, &stderr, false)
+			if code != 0 {
+				t.Fatalf("code = %d, want 0 (stderr=%q)", code, stderr.String())
+			}
+		})
+	}
+}
+
 func TestRunRejectsInvalidBinaryPPM(t *testing.T) {
 	cases := map[string][]byte{
 		"ascii P3":       ppmBinary("P3", 1, 1, []byte("255 0 0\n")),
@@ -96,6 +104,7 @@ func TestRunRejectsInvalidBinaryPPM(t *testing.T) {
 		"empty":          {},
 		"garbage":        []byte("hello world"),
 		"missing raster": []byte("P6\n1 1\n255\n"),
+		"over 100 MP":    []byte("P6\n10001 10000\n255\n\x01\x02\x03"),
 	}
 	for name, in := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -173,6 +182,28 @@ func TestRunRefusesToOverwriteExistingOutput(t *testing.T) {
 	if !bytes.Equal(data, sentinel) {
 		t.Fatalf("existing output was modified: %q", data)
 	}
+}
+
+func TestRunForceOverwritesExistingOutput(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "photo.ppm")
+	out := filepath.Join(dir, "photo.jpg")
+	if err := os.WriteFile(in, ppmBinary("P6", 1, 1, []byte{1, 2, 3}), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{in, "-o", out, "--force"}, bytes.NewReader(nil), &stdout, &stderr, false)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodeDims(t, data)
 }
 
 func TestRunDefaultOutputNaming(t *testing.T) {

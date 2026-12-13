@@ -19,20 +19,33 @@ machine from the pinned tarballs in `internal/wasm/README.md`
 One warm-up encode each, then the minimum of 3 timed encodes. Both
 outputs are byte-identical (915,223 bytes,
 SHA-256 `56cfd717bee63d741276b23395cfabf7b90a2dd1c92566b806530ab16bb8afd1`),
-so the timings are comparable. Machine: linux/arm64, 8 vCPUs (cloud VM).
+so the timings are comparable. Machine: linux/arm64, 8 vCPUs, an
+Android device under Termux/proot. The runs below used blocked
+sampling (3 wasm encodes, then 3 native); the test now interleaves
+wasm/native pairs with alternating order so load or thermal drift
+hits both sides in the same window. The native comparator was built
+`-DWITH_SIMD=OFF` to match the wasm recipe; a stock SIMD native build
+would likely be faster, so this choice is conservative (it, if
+anything, understates the ratio).
 
 | Run | wasm (min of 3) | native 4.1.1 (min of 3) | Ratio |
 | --- | --- | --- | --- |
 | 1 | 16.66 s | 4.80 s | **3.47×** |
 | 2 | 19.51 s | 4.86 s | **4.01×** |
 
-## Verdict: gate FAILED — escalated (ADR 0001)
+## Verdict: provisional exceedance — quiet rerun needed (#9)
 
-Both runs exceed the ≤ 3× gate. Native time is stable (~4.8 s) while
-wasm time varies (16.7–19.5 s), so the failure is not a one-off spike
-on the native side. Per ADR 0001 ("we revisit this if a 24 MP encode
-in milestone 2 takes more than 3× as long"), this needs a maintainer
-decision before shipping v0.1.0. Options to consider, none taken here:
+Both runs exceed the ≤ 3× gate, but they were measured on a shared
+machine (other sessions running Chromium/Playwright workloads;
+sustained encodes on a phone also risk thermal throttling, and
+`/proc/loadavg` inside proot is a bind-mounted fake, so load was not
+observable). Native time was stable (~4.8 s) while wasm time varied
+(16.7–19.5 s), which is consistent with contention biasing the wasm
+block. These numbers therefore do **not** establish that the gate
+fails — nor that it passes. Tracked as #9: rerun the interleaved
+test on an idle machine, then decide per ADR 0001 ("we revisit this
+if a 24 MP encode in milestone 2 takes more than 3× as long") before
+shipping v0.1.0. Options to consider at that point, none taken here:
 
 - Amend ADR 0001 to accept ~3.5–4× on arm64 (absolute time is
   ~17–20 s for 24 MP), with an x86_64 measurement for comparison.
