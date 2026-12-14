@@ -1,6 +1,11 @@
 // Command mozjpeg encodes images to JPEG with MozJPEG.
 // In this slice only binary PPM (P6) and PGM (P5) inputs are
 // accepted; PNG/JPEG decoding arrives in a later ticket.
+//
+// Layout deviation (PLAN.md §Architecture; AGENTS.md requires naming
+// the owning ticket): the plan puts parsing in cmd/mozjpeg and logic
+// in internal/cli, but the root package-main layout from #4 is
+// retained through #5; extraction to the planned packages is deferred.
 package main
 
 import (
@@ -36,6 +41,10 @@ var version = "0.1.0-dev"
 // mozJPEGVersion is the version of the embedded cjpeg.wasm encoder.
 const mozJPEGVersion = "4.1.1"
 
+// sampleFactors maps --sample names to cjpeg's HxV sampling factors
+// for the first (luma) component: 4:2:0 = 2x2, 4:2:2 = 2x1, 4:4:4 = 1x1.
+var sampleFactors = map[string]string{"4:2:0": "2x2", "4:2:2": "2x1", "4:4:4": "1x1"}
+
 type options struct {
 	quality     int
 	output      string
@@ -54,7 +63,8 @@ type options struct {
 // the caller print defaults for usage output. A usage error is
 // returned for bad flags, an out-of-range quality, an invalid
 // --sample, --progressive and --baseline together, or a wrong number
-// of positional inputs. --help and --version short-circuit validation.
+// of positional inputs. Value validation runs before --help and
+// --version short-circuit the input-count check.
 func parseFlags(args []string) (options, *pflag.FlagSet, error) {
 	fs := pflag.NewFlagSet("mozjpeg", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -82,27 +92,28 @@ func parseFlags(args []string) (options, *pflag.FlagSet, error) {
 		help:        *help,
 		showVersion: *showVersion,
 	}
-	if opts.help || opts.showVersion {
-		return opts, fs, nil
-	}
-	if fs.Changed("progressive") && fs.Changed("baseline") {
+	if fs.Changed("progressive") && fs.Changed("baseline") && *progressive && *baseline {
 		return opts, fs, fmt.Errorf("--progressive and --baseline cannot be used together")
 	}
 	// --baseline, or an explicit --progressive=false, selects baseline.
 	opts.baseline = (*baseline && fs.Changed("baseline")) || (fs.Changed("progressive") && !*progressive)
 	opts.progressive = !opts.baseline
+	if opts.quality < 1 || opts.quality > 100 {
+		return opts, fs, fmt.Errorf("quality must be between 1 and 100, got %d", opts.quality)
+	}
+	if _, ok := sampleFactors[opts.sample]; !ok {
+		return opts, fs, fmt.Errorf("invalid --sample %q (want 4:2:0, 4:2:2 or 4:4:4)", opts.sample)
+	}
+	if fs.Changed("output") && *output == "" {
+		return opts, fs, fmt.Errorf("--output must not be empty")
+	}
+	if opts.help || opts.showVersion {
+		return opts, fs, nil
+	}
 	if fs.NArg() != 1 {
 		return opts, fs, fmt.Errorf("expected exactly one input file")
 	}
 	opts.input = fs.Arg(0)
-	if opts.quality < 1 || opts.quality > 100 {
-		return opts, fs, fmt.Errorf("quality must be between 1 and 100, got %d", opts.quality)
-	}
-	switch opts.sample {
-	case "4:2:0", "4:2:2", "4:4:4":
-	default:
-		return opts, fs, fmt.Errorf("invalid --sample %q (want 4:2:0, 4:2:2 or 4:4:4)", opts.sample)
-	}
 	return opts, fs, nil
 }
 
@@ -124,9 +135,7 @@ func versionText() string {
 		v, mozJPEGVersion, wazeroVersion, hex.EncodeToString(sum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
-// cjpegArgs translates validated options to cjpeg switches. The
-// chroma-subsampling names map to cjpeg's HxV sampling factors for
-// the first (luma) component: 4:2:0 = 2x2, 4:2:2 = 2x1, 4:4:4 = 1x1.
+// cjpegArgs translates validated options to cjpeg switches.
 func cjpegArgs(o options) []string {
 	args := []string{"-quality", strconv.Itoa(o.quality)}
 	if o.baseline {
@@ -137,8 +146,7 @@ func cjpegArgs(o options) []string {
 	if o.grayscale {
 		args = append(args, "-grayscale")
 	}
-	factor := map[string]string{"4:2:0": "2x2", "4:2:2": "2x1", "4:4:4": "1x1"}[o.sample]
-	return append(args, "-sample", factor)
+	return append(args, "-sample", sampleFactors[o.sample])
 }
 
 // Run is the testable CLI entrypoint. Exit codes: 0 success,
@@ -224,7 +232,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) i
 		return 0
 	}
 
-	if err := writeFileAtomic(outPath, jpeg); err != nil {
+	if err := writeFileAtomic(outPath, jpeg, opts.force); err != nil {
 		fmt.Fprintf(stderr, "mozjpeg: write %s: %v\n", outPath, err)
 		return 2
 	}
@@ -254,28 +262,36 @@ func samePath(a, b string) bool {
 
 // writeFileAtomic writes data to a temporary file in path's
 // directory, chmods it to 0644, syncs and closes it, then renames it
-// over path.
-func writeFileAtomic(path string, data []byte) error {
+// over path. Unless allowExisting is set, an existing path is refused
+// again just before the rename (best effort: it narrows, but does not
+// close, the check-then-rename window).
+func writeFileAtomic(path string, data []byte, allowExisting bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".mozjpeg-*")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op once renamed into place
-	if _, err := tmp.Write(data); err != nil {
+	err = func() error {
+		if _, err := tmp.Write(data); err != nil {
+			return err
+		}
+		if err := tmp.Chmod(0644); err != nil {
+			return err
+		}
+		if err := tmp.Sync(); err != nil {
+			return err
+		}
+		return tmp.Close()
+	}()
+	if err != nil {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0644); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
+	if !allowExisting {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("refusing to overwrite existing file %s", path)
+		}
 	}
 	return renameReplace(tmpName, path)
 }
@@ -283,6 +299,10 @@ func writeFileAtomic(path string, data []byte) error {
 // renameReplace renames tmp onto dest. Where rename will not
 // overwrite an existing destination (Windows), the destination is
 // first moved aside and restored if the rename fails.
+//
+// shortcut: no stdlib atomic replace-existing rename on Windows, so
+// the destination is briefly absent there; upgrade to a
+// MoveFileEx(REPLACE_EXISTING) call if Windows-native rename lands.
 func renameReplace(tmp, dest string) error {
 	err := os.Rename(tmp, dest)
 	if err == nil {

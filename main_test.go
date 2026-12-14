@@ -132,16 +132,19 @@ func TestRunRejectsInvalidBinaryPPM(t *testing.T) {
 func TestRunUsageErrors(t *testing.T) {
 	valid := ppmBinary("P6", 1, 1, []byte{1, 2, 3})
 	cases := map[string][]string{
-		"no args":              {},
-		"two inputs":           {"a.ppm", "b.ppm"},
-		"quality zero":         {"-", "-q", "0"},
-		"quality too large":    {"-", "-q", "101"},
-		"quality text":         {"-", "-q", "abc"},
-		"unknown flag":         {"-", "--bogus"},
-		"progressive+baseline": {"-", "--progressive", "--baseline"},
-		"invalid sample":       {"-", "--sample", "4:1:1"},
-		"wasm flag":            {"-", "--wasm", "cjpeg.wasm"},
-		"dashdash passthrough": {"-", "--", "-baseline"},
+		"no args":               {},
+		"two inputs":            {"a.ppm", "b.ppm"},
+		"quality zero":          {"-", "-q", "0"},
+		"quality too large":     {"-", "-q", "101"},
+		"quality text":          {"-", "-q", "abc"},
+		"unknown flag":          {"-", "--bogus"},
+		"progressive+baseline":  {"-", "--progressive", "--baseline"},
+		"invalid sample":        {"-", "--sample", "4:1:1"},
+		"wasm flag":             {"-", "--wasm", "cjpeg.wasm"},
+		"dashdash passthrough":  {"-", "--", "-baseline"},
+		"help with bad quality": {"--help", "-q", "0"},
+		"version with conflict": {"--version", "--progressive", "--baseline"},
+		"empty output":          {"-", "-o", ""},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -297,33 +300,32 @@ func runCLI(t *testing.T, args []string, stdin []byte) ([]byte, int, string) {
 }
 
 func TestRunVersion(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := Run([]string{"--version"}, bytes.NewReader(nil), &stdout, &stderr, false)
+	out, code, errStr := runCLI(t, []string{"--version"}, nil)
 	if code != 0 {
-		t.Fatalf("code = %d, want 0 (stderr=%q)", code, stderr.String())
+		t.Fatalf("code = %d, want 0 (stderr=%q)", code, errStr)
 	}
-	if stderr.Len() != 0 {
-		t.Fatalf("stderr = %q, want empty", stderr.String())
+	if errStr != "" {
+		t.Fatalf("stderr = %q, want empty", errStr)
 	}
 	sum := sha256.Sum256(wasm.ModuleBytes())
 	for _, want := range []string{
 		"mozjpeg", "4.1.1", "1.10.1", hex.EncodeToString(sum[:]),
 		runtime.Version(), runtime.GOOS + "/" + runtime.GOARCH,
 	} {
-		if !strings.Contains(stdout.String(), want) {
-			t.Fatalf("version output %q does not contain %q", stdout.String(), want)
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("version output %q does not contain %q", out, want)
 		}
 	}
 }
 
 func TestRunHelpMentionsNewFlags(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"-h"}, bytes.NewReader(nil), &stdout, &stderr, false); code != 0 {
+	out, code, _ := runCLI(t, []string{"-h"}, nil)
+	if code != 0 {
 		t.Fatalf("code = %d, want 0", code)
 	}
 	for _, want := range []string{"--progressive", "--baseline", "--sample", "--grayscale", "--version"} {
-		if !strings.Contains(stdout.String(), want) {
-			t.Fatalf("help %q does not mention %s", stdout.String(), want)
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("help %q does not mention %s", out, want)
 		}
 	}
 }
@@ -344,6 +346,13 @@ func TestRunProgressiveVsBaselineMarkers(t *testing.T) {
 	}
 	if sof := parseSOF(t, base); sof.marker != 0xC0 {
 		t.Fatalf("baseline SOF marker = FF%02X, want FFC0 (SOF0)", sof.marker)
+	}
+	notProg, code, errStr := runCLI(t, []string{"-", "--progressive=false"}, in)
+	if code != 0 {
+		t.Fatalf("--progressive=false code = %d, stderr = %q", code, errStr)
+	}
+	if sof := parseSOF(t, notProg); sof.marker != 0xC0 {
+		t.Fatalf("--progressive=false SOF marker = FF%02X, want FFC0 (SOF0)", sof.marker)
 	}
 }
 
@@ -518,9 +527,6 @@ func FuzzParseFlags(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if opts.help || opts.showVersion {
-			return
-		}
 		if opts.quality < 1 || opts.quality > 100 {
 			t.Fatalf("quality %d out of range for %q", opts.quality, spec)
 		}
@@ -531,6 +537,9 @@ func FuzzParseFlags(f *testing.F) {
 		}
 		if opts.baseline && opts.progressive {
 			t.Fatalf("progressive and baseline both set for %q", spec)
+		}
+		if opts.help || opts.showVersion {
+			return
 		}
 		if opts.input == "" {
 			t.Fatalf("empty input accepted for %q", spec)
