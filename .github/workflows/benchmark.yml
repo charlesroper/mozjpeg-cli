@@ -1,0 +1,91 @@
+name: Benchmark 24MP
+
+# Informational only: dispatch manually to measure the 24 MP wasm/native
+# ratio (ADR 0001 gate) on a hosted x86_64 runner. Hosted-runner noise
+# makes the ratio unsuitable as a pass/fail gate, so the benchmark step
+# never fails this workflow; results are recorded in the run summary, the
+# job log and an uploaded artifact. See docs/benchmark-24mp.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Ensure CMake
+        shell: bash
+        run: |
+          if ! command -v cmake >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq cmake
+          fi
+          cmake --version | head -n 1
+      - name: Build native cjpeg 4.1.1 (pinned, WITH_SIMD=OFF)
+        id: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/mozjpeg-native"
+          mkdir -p "$work"
+          curl -fsSL -o "$work/mozjpeg.tar.gz" https://github.com/mozilla/mozjpeg/archive/refs/tags/v4.1.1.tar.gz
+          echo "66b1b8d6b55d263f35f27f55acaaa3234df2a401232de99b6d099e2bb0a9d196  $work/mozjpeg.tar.gz" | sha256sum -c -
+          tar -xzf "$work/mozjpeg.tar.gz" -C "$work"
+          tar -tzf "$work/mozjpeg.tar.gz" > "$work/tar-list.txt"
+          src="$work/$(head -n 1 "$work/tar-list.txt" | cut -d/ -f1)"
+          cmake -S "$src" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DWITH_SIMD=OFF -DENABLE_SHARED=OFF -DPNG_SUPPORTED=OFF -DWITH_TURBOJPEG=OFF
+          cmake --build "$work/build" --target cjpeg-static --parallel "$(nproc)"
+          native="$work/build/cjpeg-static"
+          if [[ ! -x "$native" ]]; then
+            native=$(find "$work/build" -maxdepth 1 -name 'cjpeg-static*' -type f | head -n 1)
+          fi
+          test -n "$native" && test -x "$native"
+          "$native" -version
+          echo "path=$native" >> "$GITHUB_OUTPUT"
+      - name: Run 24 MP benchmark gate (informational, non-gating)
+        continue-on-error: true
+        shell: bash
+        env:
+          MOZJPEG_BENCHMARK_24MP: "1"
+          MOZJPEG_NATIVE_CJPEG: ${{ steps.native.outputs.path }}
+        run: |
+          set -euo pipefail
+          go test -run Test24MPBenchmarkGate -v -count=1 . 2>&1 | tee "$RUNNER_TEMP/benchmark-24mp.log"
+      - name: Summarize benchmark result
+        if: always()
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/benchmark-24mp.log"
+          {
+            echo "## 24 MP benchmark (informational, non-gating)"
+            echo
+            echo "- Runner: $RUNNER_OS/$RUNNER_ARCH ($(uname -m)), $(nproc) CPUs"
+            echo "- Native comparator: MozJPEG 4.1.1 cjpeg-static, WITH_SIMD=OFF (docs/benchmark-24mp.md recipe)"
+            echo "- The ADR 0001 gate (<= 3x) is reported by the test but does not fail this workflow; hosted-runner noise makes it unsuitable as a gate."
+            echo
+            if [[ -f "$log" ]]; then
+              echo '```text'
+              cat "$log"
+              echo '```'
+            else
+              echo "Benchmark log not found (setup or build failed before the test ran)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload benchmark log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: benchmark-24mp-${{ github.run_id }}
+          path: ${{ runner.temp }}/benchmark-24mp.log
+          if-no-files-found: ignore
+          retention-days: 90

@@ -77,3 +77,10 @@ accepted; the options below remain on record:
 The test is opt-in (`MOZJPEG_BENCHMARK_24MP=1`) because it needs a
 native MozJPEG 4.1.1 binary and takes ~1 minute; `go test ./...`
 skips it.
+
+On GitHub Actions, dispatch the `Benchmark 24MP` workflow
+(`.github/workflows/benchmark.yml`): it builds the same native
+comparator (pinned tarball SHA-256, `WITH_SIMD=OFF`) on an x86_64
+runner and runs this test. The run is informational only, because
+hosted-runner noise makes the ratio unsuitable as a gate; the log
+is published in the run summary and as an artifact.
