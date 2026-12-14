@@ -56,8 +56,14 @@ is ≈3.1×. Absolute times are ~10–12 s (wasm) vs ~3.6–3.9 s (native
 typical). This is neither a trustworthy pass nor a trustworthy
 fail — the honest summary is "≈3×, at the gate, on this arm64
 device". Per ADR 0001 ("we revisit this if a 24 MP encode in
-milestone 2 takes more than 3× as long"), #9 tracks the decision
-needed before shipping v0.1.0. Options to consider, none taken here:
+milestone 2 takes more than 3× as long"), #9 tracked the decision.
+
+**Maintainer acceptance (2026-12-14):** accepted as-is. The Galaxy
+A16 is a particularly weak device, so these figures are treated as
+the floor case; absolute times on more competent hardware are
+expected to be far lower (the x86_64 ratio remains unmeasured, and
+a stock SIMD native build would likely widen it). #9 closed as
+accepted; the options below remain on record:
 
 - Amend ADR 0001 to accept ≈3× on arm64, with an x86_64 measurement
   for comparison.

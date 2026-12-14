@@ -8,7 +8,7 @@ This is an unofficial project. It is not affiliated with Mozilla or the upstream
 
 Tracer bullet implemented (#4): Go module builds offline with the embedded `cjpeg.wasm`, and binary PPM/PGM inputs encode to JPEG through the in-memory wazero runner. The full CLI contract (PNG/JPEG decoding, flags, metadata) follows in later tickets; no release exists yet.
 
-The 24 MP benchmark gate (ADR 0001, ≤ 3× native) straddles the gate on linux/arm64 in quiet interleaved runs (2.94× pass and 3.58× fail; median pair ≈3.1×); the ADR decision is tracked in #9 — see [docs/benchmark-24mp.md](docs/benchmark-24mp.md).
+The 24 MP benchmark gate (ADR 0001, ≤ 3× native) straddles the gate on a Galaxy A16 in quiet interleaved runs (2.94× pass and 3.58× fail; median pair ≈3.1×) and is accepted as the floor case (#9) — see [docs/benchmark-24mp.md](docs/benchmark-24mp.md).
 
 ## Working name
 
