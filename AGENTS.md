@@ -21,6 +21,8 @@ Layout, data-flow, or write-path changes: read `PLAN.md` §Architecture and §Da
 ## Review standards
 
 - Benchmark or performance claims include the device, idle or shared-host conditions, screen state, settings, and per-sample data, recorded with the claim.
+- Claims about code or tests in docs name the exact files or tests and are verified against them at review time.
+- GitHub Actions are pinned by commit SHA with a version comment.
 
 ## Dependencies
 
