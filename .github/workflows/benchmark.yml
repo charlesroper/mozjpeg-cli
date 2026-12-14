@@ -23,14 +23,17 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Ensure CMake
+      - name: Install pinned CMake 3.31.9
         shell: bash
         run: |
-          if ! command -v cmake >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq cmake
-          fi
-          cmake --version | head -n 1
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cmake-3.31.9"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/cmake.tar.gz" https://cmake.org/files/v3.31/cmake-3.31.9-linux-x86_64.tar.gz
+          echo "312d78e0b7c5c9b4a97a87a46c3e525aa84895fe8135c238c4616bba73dc9518  $dir/cmake.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/cmake.tar.gz" -C "$dir"
+          echo "$dir/cmake-3.31.9-linux-x86_64/bin" >> "$GITHUB_PATH"
+          "$dir/cmake-3.31.9-linux-x86_64/bin/cmake" --version
       - name: Build native cjpeg 4.1.1 (pinned, WITH_SIMD=OFF)
         id: native
         shell: bash
