@@ -179,30 +179,16 @@ func pngWithChunks(t *testing.T, w, h int, pixel func(x, y int) (byte, byte, byt
 	return buf.Bytes()
 }
 
-func iccpChunkData(t *testing.T, profile []byte) []byte {
-	t.Helper()
-	var compressed bytes.Buffer
-	zw := zlib.NewWriter(&compressed)
-	if _, err := zw.Write(profile); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	data := append([]byte("test-profile\x00\x00"), compressed.Bytes()...)
-	return data
+func iccpChunkData(profile []byte) []byte {
+	return append([]byte("test-profile\x00\x00"), zlibData(profile)...)
 }
 
-func zlibData(t *testing.T, data []byte) []byte {
-	t.Helper()
+// zlibData compresses data; writes to a bytes.Buffer cannot fail.
+func zlibData(data []byte) []byte {
 	var buf bytes.Buffer
 	zw := zlib.NewWriter(&buf)
-	if _, err := zw.Write(data); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
+	_, _ = zw.Write(data)
+	_ = zw.Close()
 	return buf.Bytes()
 }
 
@@ -244,7 +230,7 @@ func TestRunPreservesPNGICCCAndEXIF(t *testing.T) {
 	in := pngWithChunks(t, 16, 16, func(x, y int) (byte, byte, byte) {
 		return 30, 120, 200
 	}, []pngChunkSpec{
-		{"iCCP", iccpChunkData(t, profile)},
+		{"iCCP", iccpChunkData(profile)},
 		{"eXIf", tiff},
 	})
 
@@ -273,7 +259,7 @@ func TestRunSplitsLargePNGICCProfile(t *testing.T) {
 	}
 	in := pngWithChunks(t, 16, 16, func(x, y int) (byte, byte, byte) {
 		return 30, 120, 200
-	}, []pngChunkSpec{{"iCCP", iccpChunkData(t, profile)}})
+	}, []pngChunkSpec{{"iCCP", iccpChunkData(profile)}})
 
 	out, code, errStr := runCLI(t, []string{"-"}, in)
 	if code != 0 {
@@ -309,7 +295,11 @@ func TestRunWarnsOnUncarriablePNGChunks(t *testing.T) {
 		return 30, 120, 200
 	}, []pngChunkSpec{
 		{"tEXt", []byte("Comment\x00a private note")},
-		{"zTXt", append([]byte("Description\x00\x00"), zlibData(t, []byte("compressed text"))...)},
+		{"zTXt", append([]byte("Description\x00\x00"), zlibData([]byte("compressed text"))...)},
+		{"pHYs", []byte{0, 0, 0x0B, 0x13, 0, 0, 2, 0xEE, 0x00}},
+		{"gAMA", []byte{0x00, 0x00, 0xB1, 0x8F}},
+		{"iCCP", iccpChunkData([]byte("FIRSTPROFILE"))},
+		{"iCCP", iccpChunkData([]byte("SECONDPROFILE"))},
 	})
 
 	out, code, errStr := runCLI(t, []string{"-"}, in)
@@ -319,13 +309,41 @@ func TestRunWarnsOnUncarriablePNGChunks(t *testing.T) {
 	if len(out) == 0 {
 		t.Fatal("no output JPEG")
 	}
-	for _, chunk := range []string{"tEXt", "zTXt"} {
+	for _, chunk := range []string{"tEXt", "zTXt", "pHYs", "gAMA", "iCCP"} {
 		if !bytes.Contains([]byte(errStr), []byte(chunk)) {
 			t.Fatalf("stderr = %q, want a warning naming dropped %s chunk", errStr, chunk)
 		}
 	}
 	if bytes.Contains(out, []byte("a private note")) {
 		t.Fatal("output contains text that cannot be carried into JPEG")
+	}
+	// Warnings are not suppressed by --strip.
+	if _, code, errStr := runCLI(t, []string{"-", "--strip"}, in); code != 0 {
+		t.Fatalf("strip: code = %d, stderr = %q", code, errStr)
+	} else if !bytes.Contains([]byte(errStr), []byte("tEXt")) {
+		t.Fatalf("strip: stderr = %q, want tEXt warning retained", errStr)
+	}
+}
+
+// TestScanJPEGSegmentsBetweenScans checks that APP segments after
+// a progressive JPEG scan (with FF00 stuffing and an RST marker in
+// the entropy data) are still found.
+func TestScanJPEGSegmentsBetweenScans(t *testing.T) {
+	app1 := rawAppSegment(0xE1, []byte("Exif\x00\x00XX"))
+	app2 := rawAppSegment(0xE2, []byte("ICC_PROFILE\x00\x01\x01YY"))
+	sos := []byte{0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00}
+	entropy := []byte{0x11, 0x22, 0xFF, 0x00, 0x33, 0xFF, 0xD0, 0x44}
+	data := []byte{0xFF, 0xD8}
+	data = append(data, app1...)
+	data = append(data, sos...)
+	data = append(data, entropy...)
+	data = append(data, app2...)
+	data = append(data, sos...)
+	data = append(data, 0x99, 0xFF, 0xD9)
+
+	got := jpegAppSegments(data)
+	if len(got) != 2 || !bytes.Equal(got[0], app1) || !bytes.Equal(got[1], app2) {
+		t.Fatalf("jpegAppSegments = % x, want APP1 then APP2 across scans", got)
 	}
 }
 
@@ -415,7 +433,7 @@ func TestRunStripBakesPNGEXIFOrientationBigEndian(t *testing.T) {
 		return 0, 0, 255
 	}, []pngChunkSpec{
 		{"eXIf", tiff},
-		{"iCCP", iccpChunkData(t, []byte("FAKEICC"))},
+		{"iCCP", iccpChunkData([]byte("FAKEICC"))},
 	})
 	args := []string{"-", "-q", "100", "--sample", "4:4:4"}
 
@@ -450,6 +468,12 @@ func FuzzScanJPEGSegments(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte{0xFF, 0xD8, 0xFF})
 	f.Add([]byte{0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xE2, 0xFF, 0xFF})
+	// Progressive: APP1, SOS + entropy (stuffing, RST0), APP2, SOS, EOI.
+	f.Add([]byte{0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x04, 'X', 'X',
+		0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
+		0x11, 0xFF, 0x00, 0xFF, 0xD0, 0x22,
+		0xFF, 0xE2, 0x00, 0x04, 'Y', 'Y',
+		0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x99, 0xFF, 0xD9})
 	f.Add([]byte("not a jpeg"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, seg := range scanJPEGSegments(data) {
@@ -487,7 +511,7 @@ func FuzzParsePNGMetadata(f *testing.F) {
 	seed.Write(pngSignatureBytes())
 	writePNGChunk(&seed, "IHDR", make([]byte, 13))
 	writePNGChunk(&seed, "tEXt", []byte("Comment\x00hello"))
-	writePNGChunk(&seed, "iCCP", append([]byte("name\x00\x00"), zlibDataForFuzz([]byte("profile"))...))
+	writePNGChunk(&seed, "iCCP", append([]byte("name\x00\x00"), zlibData([]byte("profile"))...))
 	writePNGChunk(&seed, "eXIf", exifTIFF(6, false))
 	writePNGChunk(&seed, "IEND", nil)
 	f.Add(seed.Bytes())
@@ -522,15 +546,6 @@ func FuzzParsePNGMetadata(f *testing.F) {
 			t.Fatal("exif that fits returned a nil segment")
 		}
 	})
-}
-
-// zlibDataForFuzz compresses without a *testing.T (fuzz seed setup).
-func zlibDataForFuzz(data []byte) []byte {
-	var buf bytes.Buffer
-	zw := zlib.NewWriter(&buf)
-	_, _ = zw.Write(data)
-	_ = zw.Close()
-	return buf.Bytes()
 }
 
 func FuzzEXIFOrientation(f *testing.F) {

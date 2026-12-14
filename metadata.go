@@ -13,6 +13,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
+)
+
+// JPEG APP markers preserved by default (see jpegAppSegments).
+const (
+	markerAPP1  = 0xE1 // EXIF / XMP
+	markerAPP2  = 0xE2 // ICC profile
+	markerAPP13 = 0xED // IPTC
 )
 
 // jpegSegment is one length-delimited JPEG marker segment. payload
@@ -25,8 +34,11 @@ type jpegSegment struct {
 }
 
 // scanJPEGSegments walks length-delimited segments after SOI until
-// SOS, EOI, truncation, or a malformed length. Standalone markers
-// (TEM, RSTn, SOI, EOI) carry no length and are skipped.
+// EOI, truncation, or a malformed length. Standalone markers
+// (TEM, RSTn, SOI, EOI) carry no length and are skipped. SOS scan
+// data is skipped (handling FF00 stuffing and RSTn restarts) so
+// APP segments between scans of a progressive JPEG are still
+// found; SOS headers themselves are not returned.
 func scanJPEGSegments(data []byte) []jpegSegment {
 	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
 		return nil
@@ -45,8 +57,37 @@ func scanJPEGSegments(data []byte) []jpegSegment {
 		}
 		marker := data[j]
 		switch {
-		case marker == 0x00 || marker == 0xDA: // stuffed byte, or SOS
+		case marker == 0x00: // stuffed byte outside scan data: malformed
 			return segs
+		case marker == 0xDA: // SOS: skip header, then entropy-coded data
+			if j+2 >= len(data) {
+				return segs
+			}
+			segLen := int(data[j+1])<<8 | int(data[j+2])
+			if segLen < 2 || j+1+segLen > len(data) {
+				return segs
+			}
+			k := j + 1 + segLen
+			for k < len(data) {
+				if data[k] != 0xFF {
+					k++
+					continue
+				}
+				m := k + 1
+				for m < len(data) && data[m] == 0xFF {
+					m++
+				}
+				if m >= len(data) {
+					return segs
+				}
+				if data[m] == 0x00 || (data[m] >= 0xD0 && data[m] <= 0xD7) {
+					k = m + 1 // stuffed FF byte, or restart marker
+					continue
+				}
+				break
+			}
+			i = k
+			continue
 		case marker == 0x01 || (marker >= 0xD0 && marker <= 0xD9):
 			i = j + 1
 			continue
@@ -81,7 +122,7 @@ func jpegAppSegments(data []byte) [][]byte {
 	var out [][]byte
 	for _, seg := range scanJPEGSegments(data) {
 		switch seg.marker {
-		case 0xE1, 0xE2, 0xED:
+		case markerAPP1, markerAPP2, markerAPP13:
 			out = append(out, seg.raw)
 		}
 	}
@@ -157,9 +198,12 @@ type pngMetadata struct {
 }
 
 // parsePNGMetadata extracts iCCP (zlib-decompressed) and eXIf for
-// conversion to JPEG APP2/APP1 segments. Text/time metadata chunks
-// that JPEG cannot carry produce a warning each instead of being
-// dropped silently; malformed or oversize iCCP/eXIf also warns.
+// conversion to JPEG APP2/APP1 segments. Every other ancillary
+// chunk (text, time, colour, resolution, unknown) that JPEG cannot
+// carry produces a warning instead of being dropped silently, as
+// do duplicate, empty, malformed or oversize iCCP/eXIf chunks. The
+// one exception is tRNS: transparency is consumed while decoding
+// and flattened into the pixels, so nothing is lost.
 func parsePNGMetadata(data []byte) pngMetadata {
 	var meta pngMetadata
 	seenICC, seenExif := false, false
@@ -167,6 +211,8 @@ func parsePNGMetadata(data []byte) pngMetadata {
 		switch chunk.typ {
 		case "iCCP":
 			if seenICC {
+				meta.warnings = append(meta.warnings,
+					"warning: duplicate PNG iCCP chunk will be ignored")
 				continue
 			}
 			seenICC = true
@@ -176,21 +222,38 @@ func parsePNGMetadata(data []byte) pngMetadata {
 					fmt.Sprintf("warning: PNG iCCP chunk cannot be carried into JPEG and will be dropped (%v)", err))
 				continue
 			}
+			if len(profile) == 0 {
+				meta.warnings = append(meta.warnings,
+					"warning: PNG iCCP chunk contains an empty ICC profile and will be dropped")
+				continue
+			}
 			meta.icc = profile
 		case "eXIf":
 			if seenExif {
+				meta.warnings = append(meta.warnings,
+					"warning: duplicate PNG eXIf chunk will be ignored")
 				continue
 			}
 			seenExif = true
+			if len(chunk.data) == 0 {
+				meta.warnings = append(meta.warnings,
+					"warning: PNG eXIf chunk is empty and will be dropped")
+				continue
+			}
 			if len(chunk.data)+len("Exif\x00\x00") > maxSegmentPayload {
 				meta.warnings = append(meta.warnings,
 					"warning: PNG eXIf chunk is too large for a JPEG APP1 segment and will be dropped")
 				continue
 			}
 			meta.exif = chunk.data
-		case "tEXt", "zTXt", "iTXt", "tIME":
-			meta.warnings = append(meta.warnings,
-				fmt.Sprintf("warning: PNG %s chunk cannot be carried into JPEG and will be dropped", chunk.typ))
+		case "tRNS":
+			// Consumed while decoding (alpha flattening); its
+			// effect is carried in the pixels, so no warning.
+		default:
+			if len(chunk.typ) == 4 && chunk.typ[0] >= 'a' && chunk.typ[0] <= 'z' {
+				meta.warnings = append(meta.warnings,
+					fmt.Sprintf("warning: PNG %s chunk cannot be carried into JPEG and will be dropped", chunk.typ))
+			}
 		}
 	}
 	return meta
@@ -240,7 +303,7 @@ func iccAppSegments(profile []byte) [][]byte {
 		payload = append(payload, "ICC_PROFILE\x00"...)
 		payload = append(payload, byte(i+1), byte(n))
 		payload = append(payload, profile[i*maxICCChunkData:end]...)
-		segments = append(segments, rawSegment(0xE2, payload))
+		segments = append(segments, rawSegment(markerAPP2, payload))
 	}
 	return segments
 }
@@ -252,7 +315,7 @@ func exifAppSegment(tiff []byte) []byte {
 		return nil
 	}
 	payload := append([]byte("Exif\x00\x00"), tiff...)
-	return rawSegment(0xE1, payload)
+	return rawSegment(markerAPP1, payload)
 }
 
 // exifOrientation reads the orientation tag (0x0112) from raw TIFF
@@ -307,7 +370,7 @@ func exifOrientation(tiff []byte) int {
 // APP1 segment of a JPEG, or 1 if there is none or it is malformed.
 func jpegExifOrientation(data []byte) int {
 	for _, seg := range scanJPEGSegments(data) {
-		if seg.marker == 0xE1 && bytes.HasPrefix(seg.payload, []byte("Exif\x00\x00")) {
+		if seg.marker == markerAPP1 && bytes.HasPrefix(seg.payload, []byte("Exif\x00\x00")) {
 			return exifOrientation(seg.payload[len("Exif\x00\x00"):])
 		}
 	}
@@ -316,34 +379,35 @@ func jpegExifOrientation(data []byte) int {
 
 // applyOrientationPNM returns pnm with its raster transformed so
 // that EXIF orientation is baked into the pixels (orientation 1
-// and anything malformed is a no-op). The header is parsed as
-// "P5|P6 <width> <height> 255" with single-whitespace separators,
-// which is exactly what flattenToPNM emits; anything else is
-// returned unchanged. Channel count is preserved, so a grayscale
-// PGM stays a PGM.
+// and anything malformed is a no-op). Only the exact 3-line header
+// flattenToPNM emits ("P5|P6", "<w> <h>", "255") is transformed;
+// anything else is returned unchanged. Channel count is preserved,
+// so a grayscale PGM stays a PGM.
 func applyOrientationPNM(pnm []byte, orientation int) []byte {
 	if orientation < 2 || orientation > 8 {
 		return pnm
 	}
-	fields := make([][2]int, 0, 4) // token start,end offsets as ints
-	i := 0
-	for i < len(pnm) && len(fields) < 4 {
-		if isSpace(pnm[i]) {
-			i++
-			continue
+	var magic, dimsLine string
+	rest := pnm
+	for i := 0; i < 3; i++ {
+		j := bytes.IndexByte(rest, '\n')
+		if j < 0 {
+			return pnm
 		}
-		start := i
-		for i < len(pnm) && !isSpace(pnm[i]) {
-			i++
+		switch i {
+		case 0:
+			magic = string(rest[:j])
+		case 1:
+			dimsLine = string(rest[:j])
+		case 2:
+			if string(rest[:j]) != "255" {
+				return pnm
+			}
 		}
-		fields = append(fields, [2]int{start, i})
+		rest = rest[j+1:]
 	}
-	if len(fields) < 4 || i >= len(pnm) {
-		return pnm
-	}
-	token := func(f [2]int) string { return string(pnm[f[0]:f[1]]) }
 	var channels int
-	switch token(fields[0]) {
+	switch magic {
 	case "P6":
 		channels = 3
 	case "P5":
@@ -351,11 +415,16 @@ func applyOrientationPNM(pnm []byte, orientation int) []byte {
 	default:
 		return pnm
 	}
-	width, height, maxval := atoiDefault(token(fields[1])), atoiDefault(token(fields[2])), atoiDefault(token(fields[3]))
-	if width <= 0 || height <= 0 || maxval != 255 {
+	dims := strings.Fields(dimsLine)
+	if len(dims) != 2 {
 		return pnm
 	}
-	raster := pnm[i+1:] // exactly one whitespace separator after maxval
+	width, err1 := strconv.Atoi(dims[0])
+	height, err2 := strconv.Atoi(dims[1])
+	if err1 != nil || err2 != nil || width <= 0 || height <= 0 {
+		return pnm
+	}
+	raster := rest
 	if int64(width)*int64(height)*int64(channels) > int64(len(raster)) {
 		return pnm
 	}
@@ -365,7 +434,7 @@ func applyOrientationPNM(pnm []byte, orientation int) []byte {
 		dw, dh = height, width
 	}
 	out := make([]byte, 0, needed+32)
-	out = append(out, []byte(fmt.Sprintf("%s\n%d %d\n255\n", token(fields[0]), dw, dh))...)
+	out = append(out, []byte(fmt.Sprintf("%s\n%d %d\n255\n", magic, dw, dh))...)
 	body := make([]byte, needed)
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
@@ -392,20 +461,6 @@ func applyOrientationPNM(pnm []byte, orientation int) []byte {
 		}
 	}
 	return append(out, body...)
-}
-
-func atoiDefault(s string) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return -1
-		}
-		n = n*10 + int(c-'0')
-		if n > 1<<30 {
-			return -1
-		}
-	}
-	return n
 }
 
 func rawSegment(marker byte, payload []byte) []byte {

@@ -345,12 +345,13 @@ func prepareInput(data []byte, bg [3]byte, strip bool) (pnm []byte, segments [][
 	}
 	if isPNG {
 		meta := parsePNGMetadata(data)
+		// Metadata that cannot be carried into JPEG warns even
+		// under --strip: dropping is explicit, but never silent
+		// about what had no JPEG home to begin with.
+		warnings = append(warnings, meta.warnings...)
 		if strip {
-			// Dropping metadata is explicit here, so no
-			// metadata-loss warnings; orientation is baked.
 			pnm = applyOrientationPNM(pnm, exifOrientation(meta.exif))
 		} else {
-			warnings = append(warnings, meta.warnings...)
 			segments = append(segments, iccAppSegments(meta.icc)...)
 			if seg := exifAppSegment(meta.exif); seg != nil {
 				segments = append(segments, seg)
