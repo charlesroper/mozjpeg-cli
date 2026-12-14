@@ -1,17 +1,174 @@
 # mozjpeg-cli
 
-A portable MozJPEG encoder in a single Go executable. The MozJPEG encoder runs as WebAssembly inside the Go process, so the same encoder works on Linux, macOS and Windows without cgo or a separate runtime.
+`mozjpeg` encodes PNG, JPEG and binary PPM/PGM images to JPEG with MozJPEG.
+The MozJPEG encoder runs as WebAssembly inside the Go process, so one
+executable works on Linux, macOS and Windows without cgo or a separate
+runtime. Release archives are published for five platforms: Linux amd64 and
+arm64, macOS amd64 and arm64, and Windows amd64.
 
-This is an unofficial project. It is not affiliated with Mozilla or the upstream MozJPEG project.
+This is an unofficial project. It is not affiliated with Mozilla or the
+upstream MozJPEG project.
 
-## Status
+## Install
 
-Tracer bullet implemented (#4): Go module builds offline with the embedded `cjpeg.wasm`, and binary PPM/PGM inputs encode to JPEG through the in-memory wazero runner. PNG/JPEG decoding (#6) and metadata handling (#7) are implemented: JPEG `APP1`/`APP2`/`APP13` segments and PNG `iCCP`/`eXIf` chunks are preserved by default (see `TestRunPreservesJPEGAppSegments` and `TestRunPreservesPNGICCCAndEXIF` in `metadata_test.go`), `--strip` drops all metadata and bakes EXIF orientation into the pixels, and ancillary PNG chunks that cannot be carried into JPEG warn on stderr (`TestRunWarnsOnUncarriablePNGChunks`). Release packaging follows in a later ticket; no release exists yet.
+### Release archive
 
-The 24 MP benchmark gate (ADR 0001, ≤ 3× native) straddles the gate on a Galaxy A16 in quiet interleaved runs (2.94× pass and 3.58× fail; median pair ≈3.1×) and is accepted as the floor case (#9) — see [docs/benchmark-24mp.md](docs/benchmark-24mp.md).
+1. Download the archive for your platform from the
+   [releases page](https://github.com/charlesroper/mozjpeg-cli/releases),
+   for example `mozjpeg-v0.1.0-linux-amd64.tar.gz`.
+2. Verify the download against `checksums.txt`:
 
-## Working name
+   ```bash
+   sha256sum -c checksums.txt
+   ```
 
-Repository: `mozjpeg-cli`. Binary: `mozjpeg`.
+   On Windows, determine the hash of the `.tar.gz` file with
+   `Get-FileHash <file> -Algorithm SHA256` and compare it with the
+   matching line in `checksums.txt`.
+3. Extract the archive. Each archive contains the binary (`mozjpeg`, or
+   `mozjpeg.exe` on Windows) plus `README.md`, `LICENSE` and
+   `THIRD_PARTY_NOTICES`.
+4. Run the binary, for example `./mozjpeg --version`.
 
-The name is provisional until the plan review is complete.
+WARNING: The release binaries are not code-signed or notarised. macOS
+Gatekeeper and Windows SmartScreen may warn when you run them for the first
+time.
+
+### Go install
+
+If you have Go installed, install the latest version with:
+
+```bash
+go install github.com/charlesroper/mozjpeg-cli@latest
+```
+
+Go places the `mozjpeg` binary in your Go bin directory (`~/go/bin` by
+default). Make sure that directory is on your `PATH`, then verify the
+installation with `mozjpeg --version`. The embedded `cjpeg.wasm` module is
+committed to the repository, so this build works offline.
+
+### Build from source
+
+Clone the repository and build with the Go toolchain named in `go.mod`:
+
+```bash
+git clone https://github.com/charlesroper/mozjpeg-cli.git
+cd mozjpeg-cli
+CGO_ENABLED=0 go build -trimpath -o mozjpeg .
+```
+
+## Usage
+
+```bash
+# Encode a PNG file at quality 85
+mozjpeg -q 85 -o banner.jpg banner.png
+
+# Write JPEG to stdout
+mozjpeg -o - input.png > output.jpg
+
+# Read the input from stdin
+cat photo.png | mozjpeg - > photo.jpg
+```
+
+Supported inputs are PNG, JPEG and binary PPM (P6) or PGM (P5). The output
+is always JPEG. Flags may appear before or after the input path. Run
+`mozjpeg --help` for the full flag list. The flags are:
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `-q`, `--quality` | `85` | JPEG quality, from 1 to 100. |
+| `-o`, `--output` | derived (see below) | Output JPEG path, or `-` for stdout. |
+| `--progressive` | on | Write a progressive JPEG. |
+| `--baseline` | off | Write a baseline JPEG instead. Cannot be combined with `--progressive`. |
+| `--sample` | `4:2:0` | Chroma subsampling: `4:2:0`, `4:2:2` or `4:4:4`. |
+| `--grayscale` | off | Encode a grayscale JPEG. |
+| `--background` | `#ffffff` | Colour (`#rrggbb`) used to flatten transparency. |
+| `--strip` | off | Drop all metadata. EXIF orientation is applied to the pixels first. |
+| `--force` | off | Overwrite an existing output file. |
+| `--version` | | Print tool, MozJPEG, wazero and wasm versions, then exit. |
+| `-h`, `--help` | | Print usage, then exit. |
+
+### Behaviour
+
+- If you omit `--output`, a non-JPEG input replaces its extension with
+  `.jpg`. A JPEG input becomes `<base>.mozjpeg.jpg`, so the source file is
+  never the output by default.
+- `mozjpeg` refuses to overwrite an existing output file, and refuses an
+  output path that resolves to the input path, unless you pass `--force`.
+- Use `-` as the input to read stdin. With `-` input and no `--output`,
+  `mozjpeg` writes the JPEG to stdout. It refuses to write binary JPEG to
+  a terminal.
+- Metadata is preserved by default. Preserved JPEG segments are `APP1`
+  (EXIF and XMP), `APP2` (ICC profile) and `APP13` (IPTC). PNG `iCCP` and
+  `eXIf` chunks are converted to JPEG segments. Source `APP0` (JFIF) and
+  `APP14` (Adobe) segments are never copied. `--strip` drops all metadata
+  and applies any EXIF orientation to the pixels before encoding.
+- Transparent pixels are flattened onto the `--background` colour, because
+  JPEG has no alpha channel.
+- Exit codes: `0` on success, `1` for a usage error, and `2` for a read,
+  decode, encode or write error.
+
+## Defaults
+
+The default encode is quality `85`, progressive JPEG and `4:2:0` chroma
+subsampling. These defaults suit photographic web images. Pass
+`--sample 4:4:4` for text or line art, and lower `--quality` for smaller
+files.
+
+## Performance
+
+A 24 megapixel encode (6000x4000, quality 85) through the embedded wasm
+takes about as long as native `cjpeg` 4.1.1 on the release-gate device. In
+one quiet run the minimum times were 10.52 s (wasm) and 3.58 s (native), a
+ratio of 2.94x. A second quiet run gave 3.58x because of one outlier native
+sample. The median ratio across all pairs was about 3.1x.
+The device was a Galaxy A16 (linux/arm64) under Termux/proot, which is a
+weak floor case. Both paths produced byte-identical output. See
+[docs/benchmark-24mp.md](docs/benchmark-24mp.md) for the full measurements,
+conditions and samples.
+
+## Known limitations
+
+- Inputs are limited to PNG, JPEG and binary PPM/PGM. WebP, AVIF, BMP,
+  TIFF and HEIC inputs are rejected. There is no resizing, cropping,
+  quality search or batch folder processing.
+- CMYK and YCCK JPEG inputs (four components) are rejected. Pixel values
+  are never converted between colour spaces, so an ICC profile is preserved
+  verbatim and the pixels are passed through unchanged.
+- Inputs over 100 megapixels are rejected before decoding. 16-bit PNGs are
+  downconverted to 8-bit, with a warning on stderr.
+- PNG chunks that have no JPEG equivalent (such as text, time or resolution
+  chunks) warn on stderr and are not carried into the output.
+- The release binaries are unsigned and not notarised, so macOS Gatekeeper
+  and Windows SmartScreen may warn on first run.
+- Lossless JPEG transforms (`jpegtran` mode) are planned for version 0.2.0
+  (issue #1) and are not part of this release.
+
+## Development
+
+Run the test suite with `go test ./...`. The suite includes unit and
+integration tests through the CLI. It also includes a golden SHA-256 test
+that locks the encoder output for a fixed 32x32 fixture at quality 85
+(`TestGolden32x32Q85` in `golden_test.go`). A black-box smoke test builds
+the binary and runs it as a subprocess (`TestBinarySmoke` in
+`smoke_test.go`). CI runs the suite, `go vet ./...` and a
+`gofmt` check on Linux, macOS and Windows, and fuzzes the metadata parsers
+on Linux.
+
+If an intentional MozJPEG or wazero upgrade changes the encoder output,
+regenerate the golden hash and review the change:
+
+```bash
+go test -run TestGolden32x32Q85 -update .
+```
+
+See `internal/wasm/README.md` for the pinned wasm sources and the rebuild
+procedure. Version tags (`v*`) trigger the release workflow, which
+cross-compiles the five platform binaries, builds the archives and
+`checksums.txt`, and publishes the release.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). Third-party software is listed in
+[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). This software is based in part
+on the work of the Independent JPEG Group.
