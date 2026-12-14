@@ -19,6 +19,15 @@ WASI runtimes: `TestEncodePPMOverNonSeekableStdin` and
 stdin, ADR 0003), and `TestRunAcceptsHeaderEdgeCases` in the root
 `main_test.go` (header comments, CRLF separators, 16-bit maxval).
 
+Two guest stdin conditions apply:
+
+- The stream must start at the `P6` or `P5` magic. Leading
+  whitespace or `#` comments make the guest reject the stream, so
+  the wrapper slices PNM input at the magic before it encodes.
+- The guest reads no PNG or JPEG bytes: PNG support is off at build
+  time (`PNG_SUPPORTED=OFF`; see Provenance), and cjpeg encodes
+  from PPM/PGM input only.
+
 ## cjpeg switches used by the wrapper
 
 The wrapper (`cjpegArgs` in the root `main.go`) passes these switches:
