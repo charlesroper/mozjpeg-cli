@@ -1,6 +1,6 @@
 // Command mozjpeg encodes images to JPEG with MozJPEG.
-// In this slice only binary PPM (P6) and PGM (P5) inputs are
-// accepted; PNG/JPEG decoding arrives in a later ticket.
+// PNG and JPEG inputs are decoded and re-serialised as PPM/PGM for
+// cjpeg; binary PPM/PGM inputs pass through unchanged.
 //
 // Layout deviation (PLAN.md §Architecture; AGENTS.md requires naming
 // the owning ticket): the plan puts parsing in cmd/mozjpeg and logic
@@ -13,6 +13,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"image"
+	"image/color"
+	_ "image/jpeg" // register JPEG decoding
+	_ "image/png"  // register PNG decoding
 	"io"
 	"math"
 	"os"
@@ -29,7 +33,8 @@ import (
 
 const usageText = `Usage: mozjpeg [flags] <input>
 
-Encode a binary PPM (P6) or PGM (P5) image to JPEG using MozJPEG.
+Encode a PNG, JPEG, or binary PPM (P6) or PGM (P5) image to JPEG using MozJPEG.
+Transparent pixels are flattened onto --background.
 
 Input "-" reads from stdin; with no --output the JPEG is written to stdout.
 `
@@ -52,6 +57,7 @@ type options struct {
 	baseline    bool
 	sample      string
 	grayscale   bool
+	background  [3]byte
 	force       bool
 	help        bool
 	showVersion bool
@@ -75,6 +81,7 @@ func parseFlags(args []string) (options, *pflag.FlagSet, error) {
 	baseline := fs.Bool("baseline", false, "write a baseline JPEG")
 	sample := fs.String("sample", "4:2:0", "chroma subsampling: 4:2:0, 4:2:2 or 4:4:4")
 	grayscale := fs.Bool("grayscale", false, "encode a grayscale JPEG")
+	background := fs.String("background", "#ffffff", "background colour (#rrggbb) for flattening transparency")
 	force := fs.Bool("force", false, "overwrite an existing output file")
 	showVersion := fs.Bool("version", false, "print version information and exit")
 	help := fs.BoolP("help", "h", false, "show help")
@@ -104,6 +111,11 @@ func parseFlags(args []string) (options, *pflag.FlagSet, error) {
 	if _, ok := sampleFactors[opts.sample]; !ok {
 		return opts, fs, fmt.Errorf("invalid --sample %q (want 4:2:0, 4:2:2 or 4:4:4)", opts.sample)
 	}
+	bg, err := parseBackground(*background)
+	if err != nil {
+		return opts, fs, err
+	}
+	opts.background = bg
 	if fs.Changed("output") && *output == "" {
 		return opts, fs, fmt.Errorf("--output must not be empty")
 	}
@@ -115,6 +127,22 @@ func parseFlags(args []string) (options, *pflag.FlagSet, error) {
 	}
 	opts.input = fs.Arg(0)
 	return opts, fs, nil
+}
+
+// parseBackground parses a #rrggbb colour for alpha flattening.
+func parseBackground(s string) ([3]byte, error) {
+	var rgb [3]byte
+	if len(s) != 7 || s[0] != '#' {
+		return rgb, fmt.Errorf("invalid --background %q (want #rrggbb, e.g. #ffffff)", s)
+	}
+	for i := range rgb {
+		v, err := strconv.ParseUint(s[1+i*2:3+i*2], 16, 8)
+		if err != nil {
+			return rgb, fmt.Errorf("invalid --background %q (want #rrggbb, e.g. #ffffff)", s)
+		}
+		rgb[i] = byte(v)
+	}
+	return rgb, nil
 }
 
 func versionText() string {
@@ -213,12 +241,16 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) i
 		}
 	}
 
-	if _, _, err := parseBinaryPNM(data); err != nil {
+	pnmData, warning, err := prepareInput(data, opts.background)
+	if err != nil {
 		fmt.Fprintf(stderr, "mozjpeg: %v\n", err)
 		return 2
 	}
+	if warning != "" {
+		fmt.Fprintf(stderr, "mozjpeg: %s\n", warning)
+	}
 
-	jpeg, err := wasm.Encode(bytes.NewReader(data), cjpegArgs(opts)...)
+	jpeg, err := wasm.Encode(bytes.NewReader(pnmData), cjpegArgs(opts)...)
 	if err != nil {
 		fmt.Fprintf(stderr, "mozjpeg: encode: %v\n", err)
 		return 2
@@ -237,6 +269,173 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) i
 		return 2
 	}
 	return 0
+}
+
+var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+// supportedFormats names the accepted inputs in rejection errors.
+const supportedFormats = "PNG, JPEG, PPM/PGM"
+
+// prepareInput sniffs the input format from its bytes. Binary PPM/PGM
+// passes through unchanged after validation; PNG/JPEG is decoded,
+// alpha-flattened onto bg, and serialised as PPM/PGM for cjpeg. A
+// non-empty warning (16-bit downconversion) is for stderr on success.
+func prepareInput(data []byte, bg [3]byte) (pnm []byte, warning string, err error) {
+	if start := pnmStart(data); start >= 0 {
+		sub := data[start:]
+		if _, _, err := parseBinaryPNM(sub); err != nil {
+			return nil, "", err
+		}
+		return sub, "", nil
+	}
+	isPNG := bytes.HasPrefix(data, pngSignature)
+	isJPEG := len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8
+	if !isPNG && !isJPEG {
+		return nil, "", fmt.Errorf("unsupported input format (supported formats: %s)", supportedFormats)
+	}
+	kind := "JPEG"
+	if isPNG {
+		kind = "PNG"
+	}
+	if isJPEG && jpegSOFComponents(data) == 4 {
+		return nil, "", fmt.Errorf("CMYK JPEG images are not supported")
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid %s image: %v", kind, err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, "", fmt.Errorf("invalid %s image: bad dimensions %dx%d", kind, cfg.Width, cfg.Height)
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > maxPixels {
+		return nil, "", fmt.Errorf("%s image %dx%d exceeds the 100 megapixel limit", kind, cfg.Width, cfg.Height)
+	}
+	if format == "png" && pngBitDepth(data) == 16 {
+		warning = "warning: 16-bit PNG downconverted to 8-bit with rounding"
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid %s image: %v", kind, err)
+	}
+	if _, ok := img.(*image.CMYK); ok {
+		return nil, "", fmt.Errorf("CMYK JPEG images are not supported")
+	}
+	return flattenToPNM(img, bg), warning, nil
+}
+
+// pnmStart returns the offset of the P6/P5 magic: the first header
+// token after any leading whitespace or #-comments (which
+// parseBinaryPNM allows but cjpeg's reader does not), or -1.
+func pnmStart(data []byte) int {
+	i := 0
+	for i < len(data) {
+		c := data[i]
+		if c == '#' {
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if isSpace(c) {
+			i++
+			continue
+		}
+		break
+	}
+	if i+1 < len(data) && data[i] == 'P' && (data[i+1] == '5' || data[i+1] == '6') &&
+		(i+2 >= len(data) || isSpace(data[i+2]) || data[i+2] == '#') {
+		return i
+	}
+	return -1
+}
+
+// pngBitDepth returns the IHDR bit depth, or 0 if absent. Layout:
+// 8-byte signature, 4-byte length, "IHDR", width, height, bit depth.
+func pngBitDepth(data []byte) int {
+	if len(data) < 25 || string(data[12:16]) != "IHDR" {
+		return 0
+	}
+	return int(data[24])
+}
+
+// jpegSOFComponents returns the component count of the first JPEG
+// start-of-frame segment, or 0 if none is found. Four components
+// means a CMYK (or YCCK) JPEG, which we reject before decoding.
+func jpegSOFComponents(data []byte) int {
+	for i := 2; i+9 < len(data); {
+		if data[i] != 0xFF {
+			return 0
+		}
+		marker := data[i+1]
+		for marker == 0xFF { // fill bytes before a marker
+			i++
+			if i+9 >= len(data) {
+				return 0
+			}
+			marker = data[i+1]
+		}
+		switch {
+		case marker == 0xDA: // SOS: scan data begins, no SOF seen.
+			return 0
+		case marker == 0x01 || (marker >= 0xD0 && marker <= 0xD9):
+			i += 2
+			continue
+		}
+		segLen := int(data[i+2])<<8 | int(data[i+3])
+		if segLen < 2 {
+			return 0
+		}
+		switch marker {
+		case 0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF:
+			return int(data[i+9])
+		}
+		i += 2 + segLen
+	}
+	return 0
+}
+
+// flattenToPNM serialises img as binary PPM, compositing alpha onto
+// bg in sRGB space, or as PGM for grayscale sources without alpha.
+// 16-bit channels are downconverted to 8-bit with rounding.
+func flattenToPNM(img image.Image, bg [3]byte) []byte {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	_, isGray := img.(*image.Gray)
+	_, isGray16 := img.(*image.Gray16)
+	grayOnly := isGray || isGray16
+
+	channels := 3
+	magic := "P6"
+	if grayOnly {
+		channels, magic = 1, "P5"
+	}
+	header := fmt.Sprintf("%s\n%d %d\n255\n", magic, w, h)
+	var buf bytes.Buffer
+	buf.Grow(len(header) + w*h*channels)
+	buf.WriteString(header)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := color.NRGBA64Model.Convert(img.At(x, y)).(color.NRGBA64)
+			a := uint32(c.A)
+			inv := uint32(65535) - a
+			if grayOnly {
+				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0]), inv))
+			} else {
+				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0]), inv))
+				buf.WriteByte(flattenChannel(c.G, a, uint32(bg[1]), inv))
+				buf.WriteByte(flattenChannel(c.B, a, uint32(bg[2]), inv))
+			}
+		}
+	}
+	return buf.Bytes()
+}
+
+// flattenChannel composites one non-premultiplied 16-bit channel
+// over an 8-bit background and rounds the result down to 8 bits.
+func flattenChannel(fg uint16, alpha, bg8, inv uint32) byte {
+	bg16 := bg8 * 257
+	v16 := (uint32(fg)*alpha + bg16*inv + 32767) / 65535
+	return byte((v16 + 128) / 257)
 }
 
 // canonicalPath resolves p to an absolute path with symlinks

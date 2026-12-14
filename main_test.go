@@ -86,6 +86,7 @@ func TestRunAcceptsHeaderEdgeCases(t *testing.T) {
 	cases := map[string][]byte{
 		"comment after maxval":   append([]byte("P6\n2 1\n255# hello\n"), rgbPix(2, 1)...),
 		"comment between tokens": append([]byte("P6\n# a comment\n2 1\n255\n"), rgbPix(2, 1)...),
+		"comment before magic":   append([]byte("# lead-in\nP6\n2 1\n255\n"), rgbPix(2, 1)...),
 		"CRLF header":            append([]byte("P6\r\n2 1\r\n255\r\n"), rgbPix(2, 1)...),
 		// Separator is a lone CR; the 0x0A after it is the first raster byte.
 		"CR separator, LF raster byte": append([]byte("P6\n1 1\n255\r"), '\n', 0, 0),
@@ -323,7 +324,7 @@ func TestRunHelpMentionsNewFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d, want 0", code)
 	}
-	for _, want := range []string{"--progressive", "--baseline", "--sample", "--grayscale", "--version"} {
+	for _, want := range []string{"--progressive", "--baseline", "--sample", "--grayscale", "--background", "--version"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("help %q does not mention %s", out, want)
 		}
@@ -517,6 +518,9 @@ func FuzzParseFlags(f *testing.F) {
 		"--version",
 		"-h",
 		"-o - -",
+		"--background #000000 -",
+		"--background bogus -",
+		"--background= -h",
 		"--wasm x input",
 		"--grayscale --force input.ppm",
 	} {
