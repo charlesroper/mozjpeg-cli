@@ -4,28 +4,6 @@
 
 **Name:** repository `mozjpeg-cli` (`github.com/charlesroper/mozjpeg-cli`), binary `mozjpeg`.
 
-## Review gate
-
-Charles will review this plan with a more powerful frontier model before any build starts. The review is a hard gate, not a formality.
-
-Do not do any of the following before the review is complete:
-
-- Scaffold the Go project.
-- Install Go modules.
-- Build the wasm module.
-- Write production code.
-- Cut a release.
-
-Wait until all three boxes are ticked:
-
-- [x] Charles has reviewed this plan with a more powerful frontier model.
-- [x] The review findings are recorded in the table below.
-- [x] Charles has approved the plan or approved a revised version.
-
-| Date | Reviewer | Decision | Notes |
-|---|---|---|---|
-| 2026-12-13 | Charles + frontier model | Approved (revised) | Settled all 10 open decisions; recorded ADRs 0001–0003; deferred `jpegtran` to `#1`; dropped `--` and `--wasm`; switched to in-memory WASI stdin/stdout (no mounts); excluded `APP14`; added 100 MP cap, `0644` output perms, Windows `--force` rename handling, and `wasi-libc` notice. |
-
 ## Name
 
 The working name is `mozjpeg-cli` for the repository and `mozjpeg` for the binary.
@@ -117,6 +95,8 @@ internal/jpegmeta/         APP segment copy, orientation, ICC handling
 internal/wasm/             embedded cjpeg.wasm and wazero runner
 testdata/                  small image fixtures
 ```
+
+**Layout in effect:** tickets #4 and #5 keep the CLI in the root `main.go` (package main) instead of the split above. This deviation is owned by #5. Extract `cmd/mozjpeg` plus `internal/cli` in a later ticket when the decode and metadata modules land, or amend this section to bless the root layout.
 
 ### Data flow
 

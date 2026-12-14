@@ -19,6 +19,24 @@ WASI runtimes: `TestEncodePPMOverNonSeekableStdin` and
 stdin, ADR 0003), and `TestRunAcceptsHeaderEdgeCases` in the root
 `main_test.go` (header comments, CRLF separators, 16-bit maxval).
 
+## cjpeg switches used by the wrapper
+
+The wrapper (`cjpegArgs` in the root `main.go`) passes these switches:
+
+| Wrapper flag | cjpeg switch |
+| --- | --- |
+| `-q`, `--quality` | `-quality N` |
+| `--progressive` (default) | `-progressive` |
+| `--baseline` | `-baseline` |
+| `--grayscale` | `-grayscale` |
+| `--sample 4:2:0` | `-sample 2x2` |
+| `--sample 4:2:2` | `-sample 2x1` |
+| `--sample 4:4:4` | `-sample 1x1` |
+
+`-sample` takes HxV sampling factors for the first component. It does not take `4:2:0` names. Without `-sample`, the module defaults to `2x1` sampling. The wrapper therefore always passes `-sample`.
+
+For tests (`parseSOF` in the root `main_test.go`): baseline output uses start-of-frame marker `FFC0` and progressive output uses `FFC2`. The first component sampling byte is `0x22` for `4:2:0`, `0x21` for `4:2:2` and `0x11` for `4:4:4`.
+
 ## Provenance
 
 Recipe reused with attribution from picrunch's
