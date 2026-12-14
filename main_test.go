@@ -490,8 +490,12 @@ func TestRunAtomicWritePermissionsAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0644 {
-		t.Fatalf("output perm = %04o, want 0644", perm)
+	// Windows maps Chmod to the read-only bit only, so the reported
+	// mode is ACL-derived (0666), not the chmodded 0644.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0644 {
+			t.Fatalf("output perm = %04o, want 0644", perm)
+		}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
