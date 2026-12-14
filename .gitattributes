@@ -1,0 +1,4 @@
+# Keep Go sources and shell scripts LF on every platform, so gofmt
+# and bash behave the same on Windows checkouts (core.autocrlf).
+*.go text eol=lf
+*.sh text eol=lf
