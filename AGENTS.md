@@ -16,11 +16,11 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 ## Layout and data flow
 
-Layout, data-flow, or write-path changes: read `PLAN.md` §Architecture and §Data flow first. Deferrals from the plan must name the owning ticket (for example `internal/cli/` and the atomic write land with #5).
+Layout, data-flow, or write-path changes: read `PLAN.md` §Architecture and §Data flow first; plan deviations name the owning ticket.
 
 ## Review standards
 
-- Benchmark or performance claims state the device, conditions (idle or shared host, screen state), settings, and per-sample data; a verdict from blocked sampling on a shared host does not hold.
+- Benchmark or performance claims include the device, idle or shared-host conditions, screen state, settings, and per-sample data, recorded with the claim.
 
 ## Dependencies
 

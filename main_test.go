@@ -84,6 +84,7 @@ func TestRunAcceptsHeaderEdgeCases(t *testing.T) {
 		"CRLF header":            append([]byte("P6\r\n2 1\r\n255\r\n"), rgbPix(2, 1)...),
 		// Separator is a lone CR; the 0x0A after it is the first raster byte.
 		"CR separator, LF raster byte": append([]byte("P6\n1 1\n255\r"), '\n', 0, 0),
+		"16-bit maxval":                append([]byte("P6\n1 1\n65535\n"), 0xFF, 0xFF, 0x00, 0x00, 0x80, 0x00),
 	}
 	for name, in := range cases {
 		t.Run(name, func(t *testing.T) {

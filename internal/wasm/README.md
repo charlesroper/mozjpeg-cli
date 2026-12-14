@@ -11,6 +11,14 @@ SHA-256 of the committed module:
 5f1af946929990d4ac800667287f757b7ddfb0ee5e6b7930b7544fb4125a9af6  cjpeg.wasm
 ```
 
+## Verifying guest behaviour
+
+Verify guest behaviour through the Go test seams rather than ad-hoc
+WASI runtimes: `TestEncodePPMOverNonSeekableStdin` and
+`TestEncodePGMOverNonSeekableStdin` in `wasm_test.go` (non-seekable
+stdin, ADR 0003), and `TestRunAcceptsHeaderEdgeCases` in the root
+`main_test.go` (header comments, CRLF separators, 16-bit maxval).
+
 ## Provenance
 
 Recipe reused with attribution from picrunch's
@@ -49,11 +57,6 @@ Build settings:
 feeds `cjpeg` PPM over stdin (ADR 0003). `jpegtran.wasm` is deferred to
 v0.2.0 (issue #1).
 
-Verify guest behaviour through the Go runner seam (`go test
-./internal/wasm/`, notably the non-seekable-stdin test) rather than
-ad-hoc WASI runtimes; that test is the primary source for PPM-reader
-edge cases such as header comments, CRLF separators, and maxval above
-255.
 
 ## Rebuilding
 
