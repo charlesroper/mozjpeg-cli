@@ -19,12 +19,19 @@ upstream MozJPEG project.
 2. Verify the download against `checksums.txt`:
 
    ```bash
+   # Linux
    sha256sum -c checksums.txt
+   # macOS
+   shasum -a 256 -c checksums.txt
    ```
 
-   On Windows, determine the hash of the `.tar.gz` file with
-   `Get-FileHash <file> -Algorithm SHA256` and compare it with the
-   matching line in `checksums.txt`.
+   On Windows, determine the hash of the `.tar.gz` file in PowerShell:
+
+   ```powershell
+   Get-FileHash .\mozjpeg-v0.1.0-windows-amd64.tar.gz -Algorithm SHA256
+   ```
+
+   Compare the hash with the matching line in `checksums.txt`.
 3. Extract the archive. Each archive contains the binary (`mozjpeg`, or
    `mozjpeg.exe` on Windows) plus `README.md`, `LICENSE` and
    `THIRD_PARTY_NOTICES`.
@@ -42,10 +49,12 @@ If you have Go installed, install the latest version with:
 go install github.com/charlesroper/mozjpeg-cli@latest
 ```
 
-Go places the `mozjpeg` binary in your Go bin directory (`~/go/bin` by
-default). Make sure that directory is on your `PATH`, then verify the
-installation with `mozjpeg --version`. The embedded `cjpeg.wasm` module is
-committed to the repository, so this build works offline.
+Go places the binary in your Go bin directory (`~/go/bin` by default) under
+the name `mozjpeg-cli`, taken from the module path. Make sure that directory
+is on your `PATH`, then verify the installation with `mozjpeg-cli --version`.
+Release and source builds name the binary `mozjpeg` explicitly. The embedded
+`cjpeg.wasm` module is committed to the repository, so this build works
+offline.
 
 ### Build from source
 
