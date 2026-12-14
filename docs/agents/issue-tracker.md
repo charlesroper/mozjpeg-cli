@@ -38,6 +38,8 @@ Create a GitHub issue.
 
 Read it as in **Read an issue** above.
 
+When the ticket names a parent spec, fetch the parent body once to a temp file (`gh issue view <parent> --json body --jq .body > /tmp/opencode/spec-<parent>.md`) and read it in slices, or index it and search. Printing a long issue whole gets truncated and costs an extra retrieval round-trip.
+
 ## Wayfinding operations
 
 Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
