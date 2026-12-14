@@ -9,7 +9,12 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,6 +23,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: gofmt
+        shell: bash
         run: |
           files=$(gofmt -l .)
           if [[ -n "$files" ]]; then
@@ -27,9 +33,18 @@ jobs:
           fi
       - name: Vet
         run: go vet ./...
-      - name: Test
+      - name: Build
+        shell: bash
+        run: |
+          ext=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ext=".exe"
+          fi
+          go build -trimpath -buildvcs=false -o "mozjpeg$ext" .
+      - name: Test (includes binary smoke test)
         run: go test ./...
-      - name: Fuzz smoke (parsers)
+      - name: Fuzz smoke (parsers, Linux only)
+        if: runner.os == 'Linux'
         run: |
           go test -run='^$' -fuzz=FuzzScanJPEGSegments -fuzztime=15s .
           go test -run='^$' -fuzz=FuzzParsePNGMetadata -fuzztime=15s .

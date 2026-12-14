@@ -1,0 +1,122 @@
+name: Release
+
+# Publishes binaries, archives and checksums for a version tag
+# (for example v0.1.0). The archives contain the binary plus
+# README.md, LICENSE and THIRD_PARTY_NOTICES; checksums.txt covers
+# every published file except itself.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Gather release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$GITHUB_REF_NAME"
+          mozjpeg_version=$(grep -oP 'const mozJPEGVersion = "\K[^"]+' main.go)
+          wasm_sha256=$(sha256sum internal/wasm/cjpeg.wasm | awk '{print $1}')
+          wazero_version=$(go list -m -f '{{.Version}}' github.com/tetratelabs/wazero)
+          {
+            echo "version=$version"
+            echo "mozjpeg_version=$mozjpeg_version"
+            echo "wasm_sha256=$wasm_sha256"
+            echo "wazero_version=$wazero_version"
+          } >> "$GITHUB_OUTPUT"
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Build release assets
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            goos="${target%%/*}"
+            goarch="${target##*/}"
+            name="mozjpeg-${VERSION}-${goos}-${goarch}"
+            bin="mozjpeg"
+            ext=""
+            if [[ "$goos" == "windows" ]]; then
+              bin="mozjpeg.exe"
+              ext=".exe"
+            fi
+            stage="$RUNNER_TEMP/stage-${goos}-${goarch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o "$stage/$bin" .
+            cp "$stage/$bin" "$dist/${name}${ext}"
+            cp README.md LICENSE THIRD_PARTY_NOTICES "$stage/"
+            tar -czf "$dist/${name}.tar.gz" -C "$stage" .
+          done
+          cd "$dist"
+          sha256sum mozjpeg-* > checksums.txt
+          ls -l
+          cat checksums.txt
+      - name: Write release notes
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          MOZJPEG_VERSION: ${{ steps.meta.outputs.mozjpeg_version }}
+          WASM_SHA256: ${{ steps.meta.outputs.wasm_sha256 }}
+          WAZERO_VERSION: ${{ steps.meta.outputs.wazero_version }}
+        run: |
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## mozjpeg ${VERSION}
+
+          A portable MozJPEG encoder in a single Go executable. This is an
+          unofficial project, not affiliated with Mozilla or the upstream
+          MozJPEG project.
+
+          ### Provenance
+
+          - MozJPEG version: ${MOZJPEG_VERSION}
+          - Embedded cjpeg.wasm SHA-256: ${WASM_SHA256}
+          - wazero version: ${WAZERO_VERSION}
+
+          ### Install
+
+          Download the archive for your platform, verify it against
+          checksums.txt (sha256sum -c checksums.txt), extract it, and run the
+          mozjpeg binary. The archives contain the binary plus README.md,
+          LICENSE and THIRD_PARTY_NOTICES; raw binaries are published
+          alongside the archives.
+
+          The binaries are not code-signed or notarised, so macOS Gatekeeper
+          and Windows SmartScreen may warn on first run.
+          EOF
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist"
+          notes="$RUNNER_TEMP/release-notes.md"
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" "$dist"/* --clobber
+            gh release edit "$VERSION" --title "mozjpeg $VERSION" --notes-file "$notes"
+          else
+            gh release create "$VERSION" "$dist"/* --title "mozjpeg $VERSION" --notes-file "$notes"
+          fi
