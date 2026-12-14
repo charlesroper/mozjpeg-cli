@@ -4,14 +4,16 @@
 //
 // Layout deviation (PLAN.md §Architecture; AGENTS.md requires naming
 // the owning ticket): the plan puts parsing in cmd/mozjpeg and logic
-// in internal/cli, but the root package-main layout from #4 is
-// retained through #5; extraction to the planned packages is deferred.
+// in internal/cli (decoding in internal/encode), but the root
+// package-main layout from #4 is retained through #5 and #6's decode
+// pipeline; extraction to the planned packages is deferred.
 package main
 
 import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -276,6 +278,10 @@ var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 // supportedFormats names the accepted inputs in rejection errors.
 const supportedFormats = "PNG, JPEG, PPM/PGM"
 
+// errCMYKJPEG rejects four-component JPEGs, which would need colour
+// management we do not do; colours must never be silently mangled.
+var errCMYKJPEG = errors.New("CMYK JPEG images are not supported")
+
 // prepareInput sniffs the input format from its bytes. Binary PPM/PGM
 // passes through unchanged after validation; PNG/JPEG is decoded,
 // alpha-flattened onto bg, and serialised as PPM/PGM for cjpeg. A
@@ -298,7 +304,7 @@ func prepareInput(data []byte, bg [3]byte) (pnm []byte, warning string, err erro
 		kind = "PNG"
 	}
 	if isJPEG && jpegSOFComponents(data) == 4 {
-		return nil, "", fmt.Errorf("CMYK JPEG images are not supported")
+		return nil, "", errCMYKJPEG
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -318,7 +324,7 @@ func prepareInput(data []byte, bg [3]byte) (pnm []byte, warning string, err erro
 		return nil, "", fmt.Errorf("invalid %s image: %v", kind, err)
 	}
 	if _, ok := img.(*image.CMYK); ok {
-		return nil, "", fmt.Errorf("CMYK JPEG images are not supported")
+		return nil, "", errCMYKJPEG
 	}
 	return flattenToPNM(img, bg), warning, nil
 }
@@ -417,13 +423,12 @@ func flattenToPNM(img image.Image, bg [3]byte) []byte {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			c := color.NRGBA64Model.Convert(img.At(x, y)).(color.NRGBA64)
 			a := uint32(c.A)
-			inv := uint32(65535) - a
 			if grayOnly {
-				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0]), inv))
+				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0])))
 			} else {
-				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0]), inv))
-				buf.WriteByte(flattenChannel(c.G, a, uint32(bg[1]), inv))
-				buf.WriteByte(flattenChannel(c.B, a, uint32(bg[2]), inv))
+				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0])))
+				buf.WriteByte(flattenChannel(c.G, a, uint32(bg[1])))
+				buf.WriteByte(flattenChannel(c.B, a, uint32(bg[2])))
 			}
 		}
 	}
@@ -431,8 +436,10 @@ func flattenToPNM(img image.Image, bg [3]byte) []byte {
 }
 
 // flattenChannel composites one non-premultiplied 16-bit channel
-// over an 8-bit background and rounds the result down to 8 bits.
-func flattenChannel(fg uint16, alpha, bg8, inv uint32) byte {
+// with the given alpha over an 8-bit background and rounds the
+// result down to 8 bits.
+func flattenChannel(fg uint16, alpha, bg8 uint32) byte {
+	inv := uint32(65535) - alpha
 	bg16 := bg8 * 257
 	v16 := (uint32(fg)*alpha + bg16*inv + 32767) / 65535
 	return byte((v16 + 128) / 257)

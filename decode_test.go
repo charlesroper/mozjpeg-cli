@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
@@ -31,6 +32,24 @@ func solidNRGBA(w, h int, c color.NRGBA) *image.NRGBA {
 		}
 	}
 	return img
+}
+
+func assertPixelNear(t *testing.T, got, want color.NRGBA, tol int) {
+	t.Helper()
+	for ch, gv := range map[string]int{"R": int(got.R), "G": int(got.G), "B": int(got.B)} {
+		var wv int
+		switch ch {
+		case "R":
+			wv = int(want.R)
+		case "G":
+			wv = int(want.G)
+		case "B":
+			wv = int(want.B)
+		}
+		if d := gv - wv; d < -tol || d > tol {
+			t.Fatalf("channel %s = %d, want %d (±%d); pixel = %+v", ch, gv, wv, tol, got)
+		}
+	}
 }
 
 func centrePixel(t *testing.T, jpeg []byte) color.NRGBA {
@@ -94,6 +113,19 @@ func TestRunFlattensAlphaOntoBackground(t *testing.T) {
 			}
 		})
 	}
+
+	// A solid semi-transparent palette entry flattens the same way:
+	// half-transparent black on the default white gives mid-grey.
+	t.Run("palette alpha on white", func(t *testing.T) {
+		pal := image.NewPaletted(image.Rect(0, 0, 16, 16), color.Palette{
+			color.NRGBA{0, 0, 0, 128},
+		})
+		out, code, errStr := runCLI(t, []string{"-", "-q", "100", "--sample", "4:4:4"}, encodePNGBytes(t, pal))
+		if code != 0 {
+			t.Fatalf("code = %d, stderr = %q", code, errStr)
+		}
+		assertPixelNear(t, centrePixel(t, out), color.NRGBA{127, 127, 127, 255}, 4)
+	})
 }
 
 func TestRunRejectsInvalidBackground(t *testing.T) {
@@ -162,6 +194,16 @@ func TestRunDecodesPNGFormats(t *testing.T) {
 			}
 		})
 	}
+	t.Run("RGB colour type 2", func(t *testing.T) {
+		out, code, errStr := runCLI(t, []string{"-"}, rgbPNGBytes(13, 7))
+		if code != 0 {
+			t.Fatalf("code = %d, stderr = %q", code, errStr)
+		}
+		if w, h := decodeDims(t, out); w != 13 || h != 7 {
+			t.Fatalf("dimensions = %dx%d, want 13x7", w, h)
+		}
+	})
+
 }
 
 func TestRunReencodesJPEG(t *testing.T) {
@@ -179,6 +221,16 @@ func TestRunReencodesJPEG(t *testing.T) {
 		}
 		if sof := parseSOF(t, out); sof.components != 3 {
 			t.Fatalf("components = %d, want 3", sof.components)
+		}
+		// The same JPEG bytes in an extensionless file work alike.
+		dir := t.TempDir()
+		in := filepath.Join(dir, "input-noext")
+		outPath := filepath.Join(dir, "out.jpg")
+		if err := os.WriteFile(in, buf.Bytes(), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, code, errStr := runCLI(t, []string{in, "-o", outPath}, nil); code != 0 {
+			t.Fatalf("from file: code = %d, stderr = %q", code, errStr)
 		}
 	})
 	t.Run("grayscale", func(t *testing.T) {
@@ -243,28 +295,61 @@ func TestRun16BitPNGWarning(t *testing.T) {
 	}
 }
 
+func writePNGChunk(buf *bytes.Buffer, typ string, data []byte) {
+	_ = binary.Write(buf, binary.BigEndian, uint32(len(data)))
+	buf.WriteString(typ)
+	buf.Write(data)
+	crc := crc32.NewIEEE()
+	crc.Write([]byte(typ))
+	crc.Write(data)
+	_ = binary.Write(buf, binary.BigEndian, crc.Sum32())
+}
+
+func pngSignatureBytes() []byte {
+	return []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+}
+
 // pngHeaderBytes returns a PNG signature + IHDR + IEND with the given
 // dimensions and no pixel data: enough for DecodeConfig, too little
 // to decode, so only the 100 MP cap can reject it cleanly.
 func pngHeaderBytes(w, h int) []byte {
 	var buf bytes.Buffer
-	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
-	chunk := func(typ string, data []byte) {
-		_ = binary.Write(&buf, binary.BigEndian, uint32(len(data)))
-		buf.WriteString(typ)
-		buf.Write(data)
-		crc := crc32.NewIEEE()
-		crc.Write([]byte(typ))
-		crc.Write(data)
-		_ = binary.Write(&buf, binary.BigEndian, crc.Sum32())
-	}
+	buf.Write(pngSignatureBytes())
 	ihdr := make([]byte, 13)
 	binary.BigEndian.PutUint32(ihdr[0:4], uint32(w))
 	binary.BigEndian.PutUint32(ihdr[4:8], uint32(h))
 	ihdr[8] = 8 // bit depth
 	ihdr[9] = 2 // colour type: truecolour
-	chunk("IHDR", ihdr)
-	chunk("IEND", nil)
+	writePNGChunk(&buf, "IHDR", ihdr)
+	writePNGChunk(&buf, "IEND", nil)
+	return buf.Bytes()
+}
+
+// rgbPNGBytes returns a solid truecolour (colour-type 2) PNG, which
+// Go's png encoder never writes (it always emits colour-type 6).
+func rgbPNGBytes(w, h int) []byte {
+	var raw bytes.Buffer
+	for y := 0; y < h; y++ {
+		raw.WriteByte(0) // filter: none
+		for x := 0; x < w; x++ {
+			raw.Write([]byte{200, 30, 10})
+		}
+	}
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	_, _ = zw.Write(raw.Bytes())
+	zw.Close()
+
+	var buf bytes.Buffer
+	buf.Write(pngSignatureBytes())
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], uint32(w))
+	binary.BigEndian.PutUint32(ihdr[4:8], uint32(h))
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 2 // colour type: truecolour
+	writePNGChunk(&buf, "IHDR", ihdr)
+	writePNGChunk(&buf, "IDAT", compressed.Bytes())
+	writePNGChunk(&buf, "IEND", nil)
 	return buf.Bytes()
 }
 
@@ -331,10 +416,14 @@ func TestRunRejectsUnsupportedFormats(t *testing.T) {
 	webp := append([]byte("RIFF"), 0, 0, 0, 0)
 	webp = append(webp, []byte("WEBPVP8 ")...)
 	avif := append([]byte{0, 0, 0, 24}, []byte("ftypavif")...)
+	heic := append([]byte{0, 0, 0, 24}, []byte("ftypheic")...)
+	tiff := append([]byte("II"), 42, 0, 8, 0, 0, 0)
 	cases := map[string][]byte{
 		"BMP":   bmp,
 		"WebP":  webp,
 		"AVIF":  avif,
+		"HEIC":  heic,
+		"TIFF":  tiff,
 		"text":  []byte("hello world, not an image"),
 		"empty": {},
 	}
