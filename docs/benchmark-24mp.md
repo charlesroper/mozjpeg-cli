@@ -23,7 +23,7 @@ byte-identical (915,223 bytes,
 SHA-256 `56cfd717bee63d741276b23395cfabf7b90a2dd1c92566b806530ab16bb8afd1`),
 so the timings are comparable. Machine: linux/arm64, 8 vCPUs, an
 Android device under Termux/proot (DVFS and big.LITTLE scheduling
-add ±30% sample noise). The native comparator was built
+add ±30% sample noise). Screen state was not recorded. The native comparator was built
 `-DWITH_SIMD=OFF` to match the wasm recipe; a stock SIMD native build
 would likely be faster, so this choice is conservative (it, if
 anything, understates the ratio).

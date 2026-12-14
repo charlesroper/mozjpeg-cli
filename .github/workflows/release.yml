@@ -56,12 +56,11 @@ jobs:
             goos="${target%%/*}"
             goarch="${target##*/}"
             name="mozjpeg-${VERSION}-${goos}-${goarch}"
-            bin="mozjpeg"
             ext=""
             if [[ "$goos" == "windows" ]]; then
-              bin="mozjpeg.exe"
               ext=".exe"
             fi
+            bin="mozjpeg$ext"
             stage="$RUNNER_TEMP/stage-${goos}-${goarch}"
             mkdir -p "$stage"
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o "$stage/$bin" .

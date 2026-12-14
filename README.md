@@ -117,15 +117,15 @@ files.
 
 ## Performance
 
-A 24 megapixel encode (6000x4000, quality 85) through the embedded wasm
-takes about as long as native `cjpeg` 4.1.1 on the release-gate device. In
-one quiet run the minimum times were 10.52 s (wasm) and 3.58 s (native), a
-ratio of 2.94x. A second quiet run gave 3.58x because of one outlier native
-sample. The median ratio across all pairs was about 3.1x.
-The device was a Galaxy A16 (linux/arm64) under Termux/proot, which is a
-weak floor case. Both paths produced byte-identical output. See
-[docs/benchmark-24mp.md](docs/benchmark-24mp.md) for the full measurements,
-conditions and samples.
+The release gate measured a 24 megapixel encode (6000x4000, quality 85)
+against native `cjpeg` 4.1.1 built without SIMD. In one quiet run the
+minimum times were 10.52 s (wasm) and 3.58 s (native), a ratio of 2.94x. A
+second quiet run gave 3.58x because of one outlier native sample. The
+median ratio across all pairs was about 3.1x. The device was a Galaxy A16
+(linux/arm64) under Termux/proot, a weak floor case. Screen state was not
+recorded. Both paths produced byte-identical output. See
+[docs/benchmark-24mp.md](docs/benchmark-24mp.md) for the conditions and
+per-sample data.
 
 ## Known limitations
 
