@@ -6,7 +6,7 @@ This is an unofficial project. It is not affiliated with Mozilla or the upstream
 
 ## Status
 
-Tracer bullet implemented (#4): Go module builds offline with the embedded `cjpeg.wasm`, and binary PPM/PGM inputs encode to JPEG through the in-memory wazero runner. The full CLI contract (PNG/JPEG decoding, flags, metadata) follows in later tickets; no release exists yet.
+Tracer bullet implemented (#4): Go module builds offline with the embedded `cjpeg.wasm`, and binary PPM/PGM inputs encode to JPEG through the in-memory wazero runner. PNG/JPEG decoding (#6) and metadata handling (#7) are implemented: JPEG `APP1`/`APP2`/`APP13` segments and PNG `iCCP`/`eXIf` chunks are preserved by default, `--strip` drops all metadata and bakes EXIF orientation into the pixels, and PNG metadata that cannot be carried into JPEG warns on stderr. Release packaging follows in a later ticket; no release exists yet.
 
 The 24 MP benchmark gate (ADR 0001, ≤ 3× native) straddles the gate on a Galaxy A16 in quiet interleaved runs (2.94× pass and 3.58× fail; median pair ≈3.1×) and is accepted as the floor case (#9) — see [docs/benchmark-24mp.md](docs/benchmark-24mp.md).
 

@@ -96,7 +96,7 @@ internal/wasm/             embedded cjpeg.wasm and wazero runner
 testdata/                  small image fixtures
 ```
 
-**Layout in effect:** tickets #4 and #5 keep the CLI in the root `main.go` (package main) instead of the split above. This deviation is owned by #5. Extract `cmd/mozjpeg` plus `internal/cli` in a later ticket when the decode and metadata modules land, or amend this section to bless the root layout.
+**Layout in effect:** tickets #4 and #5 keep the CLI in the root `main.go` (package main) instead of the split above; #6's decode pipeline and #7's metadata module (`metadata.go`) follow the same root layout. This deviation is owned by #5. Extract `cmd/mozjpeg` plus `internal/cli` in a later ticket, or amend this section to bless the root layout.
 
 ### Data flow
 

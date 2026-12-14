@@ -5,8 +5,9 @@
 // Layout deviation (PLAN.md §Architecture; AGENTS.md requires naming
 // the owning ticket): the plan puts parsing in cmd/mozjpeg and logic
 // in internal/cli (decoding in internal/encode), but the root
-// package-main layout from #4 is retained through #5 and #6's decode
-// pipeline; extraction to the planned packages is deferred.
+// package-main layout from #4 is retained through #5, #6's decode
+// pipeline, and #7's metadata module (metadata.go); extraction to
+// the planned packages is deferred.
 package main
 
 import (
@@ -60,6 +61,7 @@ type options struct {
 	sample      string
 	grayscale   bool
 	background  [3]byte
+	strip       bool
 	force       bool
 	help        bool
 	showVersion bool
@@ -84,6 +86,7 @@ func parseFlags(args []string) (options, *pflag.FlagSet, error) {
 	sample := fs.String("sample", "4:2:0", "chroma subsampling: 4:2:0, 4:2:2 or 4:4:4")
 	grayscale := fs.Bool("grayscale", false, "encode a grayscale JPEG")
 	background := fs.String("background", "#ffffff", "background colour (#rrggbb) for flattening transparency")
+	strip := fs.Bool("strip", false, "drop all metadata instead of preserving it (EXIF orientation is applied to the pixels)")
 	force := fs.Bool("force", false, "overwrite an existing output file")
 	showVersion := fs.Bool("version", false, "print version information and exit")
 	help := fs.BoolP("help", "h", false, "show help")
@@ -97,6 +100,7 @@ func parseFlags(args []string) (options, *pflag.FlagSet, error) {
 		output:      *output,
 		sample:      *sample,
 		grayscale:   *grayscale,
+		strip:       *strip,
 		force:       *force,
 		help:        *help,
 		showVersion: *showVersion,
@@ -243,12 +247,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) i
 		}
 	}
 
-	pnmData, warning, err := prepareInput(data, opts.background)
+	pnmData, segments, warnings, err := prepareInput(data, opts.background, opts.strip)
 	if err != nil {
 		fmt.Fprintf(stderr, "mozjpeg: %v\n", err)
 		return 2
 	}
-	if warning != "" {
+	for _, warning := range warnings {
 		fmt.Fprintf(stderr, "mozjpeg: %s\n", warning)
 	}
 
@@ -257,6 +261,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) i
 		fmt.Fprintf(stderr, "mozjpeg: encode: %v\n", err)
 		return 2
 	}
+	jpeg = insertJPEGSegments(jpeg, segments)
 
 	if toStdout {
 		if _, err := stdout.Write(jpeg); err != nil {
@@ -284,49 +289,75 @@ var errCMYKJPEG = errors.New("CMYK JPEG images are not supported")
 
 // prepareInput sniffs the input format from its bytes. Binary PPM/PGM
 // passes through unchanged after validation; PNG/JPEG is decoded,
-// alpha-flattened onto bg, and serialised as PPM/PGM for cjpeg. A
-// non-empty warning (16-bit downconversion) is for stderr on success.
-func prepareInput(data []byte, bg [3]byte) (pnm []byte, warning string, err error) {
+// alpha-flattened onto bg, and serialised as PPM/PGM for cjpeg. It
+// also returns raw APP segments to splice into the encoded JPEG
+// (JPEG APP1/APP2/APP13, or PNG iCCP/eXIf converted to APP2/APP1)
+// and warnings (16-bit downconversion, uncarriable PNG metadata)
+// for stderr on success. With strip set, no segments are returned
+// and any EXIF orientation is baked into the returned pixels.
+func prepareInput(data []byte, bg [3]byte, strip bool) (pnm []byte, segments [][]byte, warnings []string, err error) {
 	if start := pnmStart(data); start >= 0 {
 		sub := data[start:]
 		if _, _, err := parseBinaryPNM(sub); err != nil {
-			return nil, "", err
+			return nil, nil, nil, err
 		}
-		return sub, "", nil
+		return sub, nil, nil, nil
 	}
 	isPNG := bytes.HasPrefix(data, pngSignature)
 	isJPEG := len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8
 	if !isPNG && !isJPEG {
-		return nil, "", fmt.Errorf("unsupported input format (supported formats: %s)", supportedFormats)
+		return nil, nil, nil, fmt.Errorf("unsupported input format (supported formats: %s)", supportedFormats)
 	}
 	kind := "JPEG"
 	if isPNG {
 		kind = "PNG"
 	}
 	if isJPEG && jpegSOFComponents(data) == 4 {
-		return nil, "", errCMYKJPEG
+		return nil, nil, nil, errCMYKJPEG
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, "", fmt.Errorf("invalid %s image: %v", kind, err)
+		return nil, nil, nil, fmt.Errorf("invalid %s image: %v", kind, err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, "", fmt.Errorf("invalid %s image: bad dimensions %dx%d", kind, cfg.Width, cfg.Height)
+		return nil, nil, nil, fmt.Errorf("invalid %s image: bad dimensions %dx%d", kind, cfg.Width, cfg.Height)
 	}
 	if int64(cfg.Width)*int64(cfg.Height) > maxPixels {
-		return nil, "", fmt.Errorf("%s image %dx%d exceeds the 100 megapixel limit", kind, cfg.Width, cfg.Height)
+		return nil, nil, nil, fmt.Errorf("%s image %dx%d exceeds the 100 megapixel limit", kind, cfg.Width, cfg.Height)
 	}
 	if format == "png" && pngBitDepth(data) == 16 {
-		warning = "warning: 16-bit PNG downconverted to 8-bit with rounding"
+		warnings = append(warnings, "warning: 16-bit PNG downconverted to 8-bit with rounding")
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, "", fmt.Errorf("invalid %s image: %v", kind, err)
+		return nil, nil, nil, fmt.Errorf("invalid %s image: %v", kind, err)
 	}
 	if _, ok := img.(*image.CMYK); ok {
-		return nil, "", errCMYKJPEG
+		return nil, nil, nil, errCMYKJPEG
 	}
-	return flattenToPNM(img, bg), warning, nil
+	pnm = flattenToPNM(img, bg)
+	if isJPEG {
+		if strip {
+			pnm = applyOrientationPNM(pnm, jpegExifOrientation(data))
+		} else {
+			segments = jpegAppSegments(data)
+		}
+	}
+	if isPNG {
+		meta := parsePNGMetadata(data)
+		if strip {
+			// Dropping metadata is explicit here, so no
+			// metadata-loss warnings; orientation is baked.
+			pnm = applyOrientationPNM(pnm, exifOrientation(meta.exif))
+		} else {
+			warnings = append(warnings, meta.warnings...)
+			segments = append(segments, iccAppSegments(meta.icc)...)
+			if seg := exifAppSegment(meta.exif); seg != nil {
+				segments = append(segments, seg)
+			}
+		}
+	}
+	return pnm, segments, warnings, nil
 }
 
 // pnmStart returns the offset of the P6/P5 magic: the first header

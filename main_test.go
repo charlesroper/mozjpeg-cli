@@ -324,7 +324,7 @@ func TestRunHelpMentionsNewFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d, want 0", code)
 	}
-	for _, want := range []string{"--progressive", "--baseline", "--sample", "--grayscale", "--background", "--version"} {
+	for _, want := range []string{"--progressive", "--baseline", "--sample", "--grayscale", "--background", "--strip", "--version"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("help %q does not mention %s", out, want)
 		}
