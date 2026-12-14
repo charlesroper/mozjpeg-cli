@@ -49,6 +49,12 @@ Build settings:
 feeds `cjpeg` PPM over stdin (ADR 0003). `jpegtran.wasm` is deferred to
 v0.2.0 (issue #1).
 
+Verify guest behaviour through the Go runner seam (`go test
+./internal/wasm/`, notably the non-seekable-stdin test) rather than
+ad-hoc WASI runtimes; that test is the primary source for PPM-reader
+edge cases such as header comments, CRLF separators, and maxval above
+255.
+
 ## Rebuilding
 
 Linux hosts only (the pinned toolchains are the linux archives):
