@@ -84,3 +84,29 @@ comparator (pinned tarball SHA-256, `WITH_SIMD=OFF`) on an x86_64
 runner and runs this test. The run is informational only, because
 hosted-runner noise makes the ratio unsuitable as a gate; the log
 is published in the run summary and as an artifact.
+
+### GitHub Actions x86_64 run (2026-12-14)
+
+Dispatched run
+[49414294335](https://github.com/charlesroper/mozjpeg-cli/actions/runs/49414294335)
+on a hosted `ubuntu-latest` runner (test log: linux/amd64, 2 CPUs).
+Shared hosted machine: load was not controlled, co-tenant load is
+unknown, and the runner is headless (no screen), so this is an
+informational data point, not a gate verdict. Settings match the
+method above: synthetic 6000×4000 PPM at `-quality 85`, native
+cjpeg 4.1.1 built `WITH_SIMD=OFF` with pinned CMake 3.31.9. Outputs
+were byte-identical to the arm64 runs (915,223 bytes, SHA-256
+`56cfd717bee63d741276b23395cfabf7b90a2dd1c92566b806530ab16bb8afd1`),
+so the timings are comparable.
+
+| Sample | wasm | native | Pair ratio |
+| --- | --- | --- | --- |
+| 1 | 3.376 s | 1.110 s | 3.04× |
+| 2 | 3.446 s | 1.211 s | 2.84× |
+| 3 | 3.529 s | 1.099 s | 3.21× |
+
+Minimums: wasm 3.376 s, native 1.099 s; ratio of mins **3.07×**
+(the test's fail condition), median pair ratio 3.04×. The run
+straddles the 3× gate on hosted x86_64 hardware, consistent with
+the arm64 quiet runs above. It does not change the maintainer
+acceptance recorded there.
