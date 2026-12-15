@@ -9,6 +9,29 @@ arm64, macOS amd64 and arm64, and Windows amd64.
 This is an unofficial project. It is not affiliated with Mozilla or the
 upstream MozJPEG project.
 
+## Why this exists
+
+Native MozJPEG is a C program. Normal use means installing a native binary
+or shared library that matches your operating system and CPU. That download
+may not exist for your platform. Each machine then needs its own install
+and updates.
+
+This tool removes that step. The MozJPEG `cjpeg` encoder is compiled to
+WebAssembly. The Go program embeds that module and runs it inside its own
+process. You download one executable for your platform. You need no native
+library and no runtime install. A `go install` build needs no `cgo`. The
+same encoder bytes run everywhere, so output is identical on every
+platform (see Performance).
+
+The trade-off is speed. Encoding through WebAssembly took about 3x as long
+as native `cjpeg` in the 24 MP tests. Use this tool when one simple
+download matters more than encode speed. Use a native MozJPEG build when
+speed matters more, for example for very large numbers of images.
+
+On Android, the tool runs under Termux with a proot Linux environment on
+arm64 (our development and benchmark device). Use the linux/arm64 archive
+there.
+
 ## Install
 
 ### Release archive
