@@ -681,34 +681,8 @@ func isSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
 }
 
-// fixAndroidArgv removes the extra leading argument injected when
-// the Bionic linker launches a PIE binary on Android: either the
-// linker path as argv0 (kernel interp) or a duplicated program
-// path (Termux's exec hook). Without this, flag parsing counts the
-// program path as a positional input. Applied only on Android.
-//
-// shortcut: duplicate detection is string equality, so an input
-// path identical to argv0 would be dropped; upgrade when the Go
-// runtime handles linker argv on Android correctly.
-func fixAndroidArgv(args []string) []string {
-	if len(args) < 2 {
-		return args
-	}
-	if args[0] == "/system/bin/linker64" {
-		return args[1:]
-	}
-	if args[0] == args[1] {
-		return append(args[:1], args[2:]...)
-	}
-	return args
-}
-
 func main() {
-	args := os.Args
-	if runtime.GOOS == "android" {
-		args = fixAndroidArgv(args)
-	}
-	os.Exit(Run(args[1:], os.Stdin, os.Stdout, os.Stderr, isTTY(os.Stdout)))
+	os.Exit(Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, isTTY(os.Stdout)))
 }
 
 func isTTY(f *os.File) bool {

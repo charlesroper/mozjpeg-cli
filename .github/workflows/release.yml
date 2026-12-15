@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           dist="$RUNNER_TEMP/dist"
           mkdir -p "$dist"
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 android/arm64; do
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
             goos="${target%%/*}"
             goarch="${target##*/}"
             name="mozjpeg-${VERSION}-${goos}-${goarch}"
@@ -61,14 +61,9 @@ jobs:
               ext=".exe"
             fi
             bin="mozjpeg$ext"
-            # Android/Termux needs a PIE executable for the Bionic linker.
-            buildflags=()
-            if [[ "$goos" == "android" ]]; then
-              buildflags+=(-buildmode=pie)
-            fi
             stage="$RUNNER_TEMP/stage-${goos}-${goarch}"
             mkdir -p "$stage"
-            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -buildvcs=false "${buildflags[@]}" -ldflags="-s -w -X main.version=${VERSION}" -o "$stage/$bin" .
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o "$stage/$bin" .
             cp "$stage/$bin" "$dist/${name}${ext}"
             cp README.md LICENSE THIRD_PARTY_NOTICES "$stage/"
             tar -czf "$dist/${name}.tar.gz" -C "$stage" .
