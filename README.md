@@ -30,7 +30,10 @@ speed matters more, for example for very large numbers of images.
 
 On Android, the tool runs under Termux on arm64 — both bare Termux and a
 proot Linux environment (our development and benchmark device). Use the
-android/arm64 archive for bare Termux, or linux/arm64 under proot.
+android/arm64 archive for bare Termux, or linux/arm64 under proot. Bare
+Termux encoding is functional but very slow (a 1920px photo took about
+170 seconds there, versus about 5 seconds under proot), so use the proot
+build for real work.
 
 ## Install
 
