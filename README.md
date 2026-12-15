@@ -3,8 +3,8 @@
 `mozjpeg` encodes PNG, JPEG and binary PPM/PGM images to JPEG with MozJPEG.
 The MozJPEG encoder runs as WebAssembly inside the Go process, so one
 executable works on Linux, macOS and Windows without cgo or a separate
-runtime. Release archives are published for five platforms: Linux amd64 and
-arm64, macOS amd64 and arm64, and Windows amd64.
+runtime. Release archives are published for six platforms: Linux amd64 and
+arm64, macOS amd64 and arm64, Windows amd64, and Android arm64 (for Termux).
 
 This is an unofficial project. It is not affiliated with Mozilla or the
 upstream MozJPEG project.
@@ -28,9 +28,9 @@ as native `cjpeg` in the 24 MP tests. Use this tool when one simple
 download matters more than encode speed. Use a native MozJPEG build when
 speed matters more, for example for very large numbers of images.
 
-On Android, the tool runs under Termux with a proot Linux environment on
-arm64 (our development and benchmark device). Use the linux/arm64 archive
-there.
+On Android, the tool runs under Termux on arm64 — both bare Termux and a
+proot Linux environment (our development and benchmark device). Use the
+android/arm64 archive for bare Termux, or linux/arm64 under proot.
 
 ## Install
 
