@@ -190,13 +190,14 @@ func cjpegArgs(o options) []string {
 const tranUsageText = `Usage: mozjpeg tran [flags] <input>
 
 Losslessly transform a JPEG in place on its stored pixels (currently:
-re-pack as progressive). Metadata is preserved.
+re-pack as progressive). Metadata is preserved unless --strip is given.
 
 Input "-" reads from stdin; with no --output the JPEG is written to stdout.
 `
 
 type tranOptions struct {
 	progressive bool
+	strip       bool
 	output      string
 	force       bool
 	help        bool
@@ -211,6 +212,7 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 	fs.SetOutput(io.Discard)
 	fs.SortFlags = false
 	progressive := fs.Bool("progressive", false, "re-pack as a progressive JPEG (decoded pixels unchanged)")
+	strip := fs.Bool("strip", false, "drop all metadata instead of preserving it")
 	output := fs.StringP("output", "o", "", "output JPEG path ('-' for stdout); default: input name with .tran.jpg extension, or stdout for '-' input")
 	force := fs.Bool("force", false, "overwrite an existing output file")
 	help := fs.BoolP("help", "h", false, "show help")
@@ -221,6 +223,7 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 	}
 	opts := tranOptions{
 		progressive: *progressive,
+		strip:       *strip,
 		output:      *output,
 		force:       *force,
 		help:        *help,
@@ -231,8 +234,8 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 	if opts.help {
 		return opts, fs, nil
 	}
-	if !opts.progressive {
-		return opts, fs, fmt.Errorf("no operation specified (want --progressive)")
+	if !opts.progressive && !opts.strip {
+		return opts, fs, fmt.Errorf("no operation specified (want --progressive or --strip)")
 	}
 	if fs.NArg() != 1 {
 		return opts, fs, fmt.Errorf("expected exactly one input file")
@@ -243,9 +246,14 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 
 // tranArgs translates validated options to jpegtran switches. jpegtran's
 // default is -copy comments, which would silently drop metadata, so
-// -copy all is always passed now (later tickets add --strip).
+// -copy all is passed explicitly unless --strip selects -copy none.
+// Strip never bakes EXIF orientation into the pixels.
 func tranArgs(o tranOptions) []string {
-	args := []string{"-copy", "all"}
+	copyMode := "all"
+	if o.strip {
+		copyMode = "none"
+	}
+	args := []string{"-copy", copyMode}
 	if o.progressive {
 		args = append(args, "-progressive")
 	}
