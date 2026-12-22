@@ -377,6 +377,68 @@ func jpegExifOrientation(data []byte) int {
 	return 1
 }
 
+// resetExifOrientation patches the orientation tag (0x0112) in raw
+// TIFF bytes to 1 in place when it holds a valid value in 2..8,
+// preserving every other byte. Absent or malformed tags (the cases
+// exifOrientation treats as 1) are left untouched. The bounds
+// checks mirror exifOrientation exactly, so the patcher never
+// writes out of range on crafted input.
+func resetExifOrientation(tiff []byte) {
+	if len(tiff) < 8 {
+		return
+	}
+	var bo binary.ByteOrder
+	switch string(tiff[:2]) {
+	case "II":
+		bo = binary.LittleEndian
+	case "MM":
+		bo = binary.BigEndian
+	default:
+		return
+	}
+	if bo.Uint16(tiff[2:4]) != 42 {
+		return
+	}
+	ifdOff := uint64(bo.Uint32(tiff[4:8]))
+	if ifdOff+2 > uint64(len(tiff)) {
+		return
+	}
+	count := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
+	for k := 0; k < count; k++ {
+		off := ifdOff + 2 + uint64(k)*12
+		if off+12 > uint64(len(tiff)) {
+			return
+		}
+		if bo.Uint16(tiff[off:off+2]) != 0x0112 {
+			continue
+		}
+		if bo.Uint16(tiff[off+2:off+4]) != 3 || // SHORT
+			bo.Uint32(tiff[off+4:off+8]) < 1 {
+			return
+		}
+		v := int(bo.Uint16(tiff[off+8 : off+10]))
+		if v < 2 || v > 8 {
+			return
+		}
+		bo.PutUint16(tiff[off+8:off+10], 1)
+		return
+	}
+}
+
+// resetJpegExifOrientation resets the orientation tag of the first
+// EXIF APP1 segment in a JPEG to 1 in place (see
+// resetExifOrientation). scanJPEGSegments payloads are sub-slices
+// of data, so the write lands in data with no length change; a
+// JPEG without EXIF is left untouched and none is invented.
+func resetJpegExifOrientation(data []byte) {
+	for _, seg := range scanJPEGSegments(data) {
+		if seg.marker == markerAPP1 && bytes.HasPrefix(seg.payload, []byte("Exif\x00\x00")) {
+			resetExifOrientation(seg.payload[len("Exif\x00\x00"):])
+			return
+		}
+	}
+}
+
 // applyOrientationPNM returns pnm with its raster transformed so
 // that EXIF orientation is baked into the pixels (orientation 1
 // and anything malformed is a no-op). Only the exact 3-line header

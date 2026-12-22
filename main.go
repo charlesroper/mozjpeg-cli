@@ -385,6 +385,15 @@ func runTran(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY boo
 		return 2
 	}
 
+	// A rotate/flip changes how stored pixels map to the display,
+	// so a stale non-1 orientation would make viewers apply it a
+	// second time: patch it to 1 in place. Strip runs never reset
+	// (the tag is already gone with all other metadata); absent or
+	// malformed orientation is treated as 1 and left untouched.
+	if (opts.rotate != 0 || opts.flip != "") && !opts.strip {
+		resetJpegExifOrientation(jpegData)
+	}
+
 	if toStdout {
 		if _, err := stdout.Write(jpegData); err != nil {
 			fmt.Fprintf(stderr, "mozjpeg tran: write stdout: %v\n", err)
