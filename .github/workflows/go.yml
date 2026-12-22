@@ -51,3 +51,4 @@ jobs:
           go test -run='^$' -fuzz=FuzzEXIFOrientation -fuzztime=15s .
           go test -run='^$' -fuzz=FuzzResetJpegExifOrientation -fuzztime=15s .
           go test -run='^$' -fuzz=FuzzParseCrop -fuzztime=15s .
+          go test -run='^$' -fuzz=FuzzParseTranFlags -fuzztime=15s .

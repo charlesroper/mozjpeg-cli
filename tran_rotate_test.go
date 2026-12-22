@@ -93,7 +93,6 @@ func TestTranRotateFlipArrangements(t *testing.T) {
 	in := quadrantJPEG(t)
 	sw, sh, src := decodePixels(t, in)
 	type combo struct {
-		name   string
 		rotate int
 		flip   string
 	}
@@ -103,26 +102,23 @@ func TestTranRotateFlipArrangements(t *testing.T) {
 			if r == 0 && f == "" {
 				continue
 			}
-			combos = append(combos, combo{name: "rotate+flip", rotate: r, flip: f})
+			combos = append(combos, combo{rotate: r, flip: f})
 		}
 	}
 	for _, c := range combos {
-		name := "single"
 		args := []string{"tran"}
 		if c.rotate != 0 {
 			args = append(args, "--rotate", strconv.Itoa(c.rotate))
-			name = "rotate"
 		}
 		if c.flip != "" {
 			args = append(args, "--flip", c.flip)
-			if c.rotate != 0 {
-				name = "rotate+flip"
-			} else {
-				name = "flip"
-			}
 		}
 		args = append(args, "-")
-		t.Run(name+"/"+strconv.Itoa(c.rotate)+"/"+c.flip, func(t *testing.T) {
+		label := strconv.Itoa(c.rotate)
+		if c.flip != "" {
+			label += "/" + c.flip
+		}
+		t.Run(label, func(t *testing.T) {
 			out, code, errStr := runCLI(t, args, in)
 			if code != 0 {
 				t.Fatalf("code = %d, stderr = %q", code, errStr)
@@ -207,6 +203,109 @@ func TestTranRotateCombinesWithStrip(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("pixel %d = %v, want rearranged source %v", i, got[i], want[i])
+		}
+	}
+}
+
+// nonMultipleWidthJPEG encodes a 20x16 image through the real encode
+// path (4:4:4, so an 8x8 MCU grid; 20 is not a multiple of 8) with one
+// solid colour per 8x8 block.
+func nonMultipleWidthJPEG(t *testing.T) []byte {
+	t.Helper()
+	const w, h = 20, 16
+	blocks := [6][3]byte{{220, 30, 30}, {30, 200, 30}, {30, 30, 220}, {220, 200, 30}, {30, 200, 200}, {200, 30, 200}}
+	pix := make([]byte, 0, w*h*3)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := blocks[(y/8)*3+(x/8)]
+			pix = append(pix, c[0], c[1], c[2])
+		}
+	}
+	out, code, errStr := runCLI(t, []string{"-", "--baseline", "--sample", "4:4:4", "-q", "95"}, ppmBinary("P6", w, h, pix))
+	if code != 0 {
+		t.Fatalf("encode non-multiple fixture: code=%d stderr=%q", code, errStr)
+	}
+	return out
+}
+
+// TestTranFlipHorizontalNonMultipleWidthEdgeStrip characterizes the
+// guest's imperfect transform on a non-grid-multiple width: the flip
+// succeeds and the full MCU columns are flipped exactly, while the
+// partial edge MCU column is not asserted (a global flip would need
+// pixels from that partial column, which the guest does not
+// rearrange exactly). See the tran help and README notes.
+func TestTranFlipHorizontalNonMultipleWidthEdgeStrip(t *testing.T) {
+	in := nonMultipleWidthJPEG(t)
+	if sof := parseSOF(t, in); len(sof.sampling) == 0 || sof.sampling[0] != 0x11 {
+		t.Fatalf("fixture sampling = % x, want first byte 11 (4:4:4, 8x8 grid)", sof.sampling)
+	}
+	sw, sh, src := decodePixels(t, in)
+	if sw != 20 || sh != 16 {
+		t.Fatalf("fixture dimensions = %dx%d, want 20x16", sw, sh)
+	}
+	out, code, errStr := runCLI(t, []string{"tran", "--flip", "horizontal", "-"}, in)
+	if code != 0 {
+		t.Fatalf("flip horizontal on 20x16: code = %d, stderr = %q", code, errStr)
+	}
+	gw, gh, got := decodePixels(t, out)
+	if gw != 20 || gh != 16 {
+		t.Fatalf("dimensions = %dx%d, want 20x16", gw, gh)
+	}
+	// Outside the partial edge strip (x=16..19, the partial MCU
+	// column), the full-block region (x=0..15) is flipped exactly:
+	// destination x holds source x=15-x.
+	for y := 0; y < gh; y++ {
+		for x := 0; x < 16; x++ {
+			if got[y*gw+x] != src[y*sw+(15-x)] {
+				t.Fatalf("pixel (%d,%d) = %v, want exact full-block flip %v", x, y, got[y*gw+x], src[y*sw+(15-x)])
+			}
+		}
+	}
+}
+
+func TestTranFlipCombinesWithProgressiveAndStrip(t *testing.T) {
+	in := quadrantJPEG(t)
+	sw, sh, src := decodePixels(t, in)
+	ew, eh, want := arrangeRotateThenFlip(sw, sh, src, 0, "horizontal")
+
+	out, code, errStr := runCLI(t, []string{"tran", "--flip", "horizontal", "--progressive", "-"}, in)
+	if code != 0 {
+		t.Fatalf("flip+progressive: code = %d, stderr = %q", code, errStr)
+	}
+	if sof := parseSOF(t, out); sof.marker != 0xC2 {
+		t.Fatalf("flip+progressive: SOF marker = FF%02X, want FFC2 (progressive)", sof.marker)
+	}
+	gw, gh, got := decodePixels(t, out)
+	if gw != ew || gh != eh {
+		t.Fatalf("flip+progressive: dimensions = %dx%d, want %dx%d", gw, gh, ew, eh)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("flip+progressive: pixel %d = %v, want rearranged source %v", i, got[i], want[i])
+		}
+	}
+
+	media := append([]byte("Exif\x00\x00"), []byte("STRIPTOKEN")...)
+	withMedia := make([]byte, 0, len(in)+64)
+	withMedia = append(withMedia, in[:2]...)
+	withMedia = append(withMedia, rawAppSegment(0xE1, media)...)
+	withMedia = append(withMedia, rawAppSegment(0xFE, []byte("COMTOKEN"))...)
+	withMedia = append(withMedia, in[2:]...)
+
+	out, code, errStr = runCLI(t, []string{"tran", "--flip", "horizontal", "--strip", "-"}, withMedia)
+	if code != 0 {
+		t.Fatalf("flip+strip: code = %d, stderr = %q", code, errStr)
+	}
+	if bytes.Contains(out, []byte("STRIPTOKEN")) || bytes.Contains(out, []byte("COMTOKEN")) {
+		t.Fatal("flip+strip output still carries source metadata")
+	}
+	gw, gh, got = decodePixels(t, out)
+	if gw != ew || gh != eh {
+		t.Fatalf("flip+strip: dimensions = %dx%d, want %dx%d", gw, gh, ew, eh)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("flip+strip: pixel %d = %v, want rearranged source %v", i, got[i], want[i])
 		}
 	}
 }

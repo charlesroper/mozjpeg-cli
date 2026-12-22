@@ -42,8 +42,8 @@ func cropSubRect(src []color.NRGBA, sw, x, y, cw, ch int) []color.NRGBA {
 	return out
 }
 
-// assertCropPixelsWithin is assertCropPixels with a per-channel
-// tolerance. Geometric transforms transpose/flip DCT coefficients
+// assertCropPixelsWithin checks decoded pixels against want with a
+// per-channel tolerance. Geometric transforms transpose/flip DCT coefficients
 // within blocks, and integer IDCT rounding is not perfectly
 // symmetric under transpose/flip, so a lossless guest transform can
 // decode a few levels from the rearranged decoded source (crop
@@ -75,19 +75,7 @@ func assertCropPixelsWithin(t *testing.T, jpeg []byte, wantW, wantH int, want []
 
 func assertCropPixels(t *testing.T, jpeg []byte, wantW, wantH int, want []color.NRGBA) {
 	t.Helper()
-	gw, gh, got := decodePixels(t, jpeg)
-	if gw != wantW || gh != wantH {
-		t.Fatalf("dimensions = %dx%d, want %dx%d", gw, gh, wantW, wantH)
-	}
-	if len(got) != len(want) {
-		t.Fatalf("pixel count = %d, want %d", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("pixel %d (x=%d,y=%d) = %v, want exact source sub-rectangle pixel %v",
-				i, i%gw, i/gw, got[i], want[i])
-		}
-	}
+	assertCropPixelsWithin(t, jpeg, wantW, wantH, want, 0)
 }
 
 func TestTranCropAlignedMatchesSourceSubRectangle(t *testing.T) {
@@ -264,18 +252,108 @@ func TestTranCropMalformedGrammarIsUsageError(t *testing.T) {
 	}
 }
 
+func TestTranCropZeroSizeWithHelpIsUsageError(t *testing.T) {
+	for _, crop := range []string{"0x8+0+0", "8x0+0+0"} {
+		out, code, errStr := runCLI(t, []string{"tran", "--crop", crop, "--help"}, nil)
+		if code != 1 {
+			t.Fatalf("crop %q with --help: code = %d, want 1 (stderr=%q)", crop, code, errStr)
+		}
+		if len(out) != 0 {
+			t.Fatalf("crop %q with --help: stdout must be empty on usage error", crop)
+		}
+	}
+}
+
+func TestTranOverPixelCapIsErrorAndWritesNothing(t *testing.T) {
+	in := encodeCropFixture(t, 32, 32, "--baseline", "--sample", "4:4:4")
+	// Patch the first SOF's dimensions to 20000x20000 (400 MP), well
+	// over the 100 MP cap, leaving the rest of the file untouched.
+	huge := append([]byte(nil), in...)
+	patched := false
+	for i := 2; i+9 < len(huge); {
+		if huge[i] != 0xFF {
+			t.Fatalf("expected marker at %d", i)
+		}
+		marker := huge[i+1]
+		switch marker {
+		case 0xDA:
+			t.Fatal("reached SOS without patching SOF")
+		case 0x01:
+			i += 2
+			continue
+		}
+		if marker >= 0xD0 && marker <= 0xD9 {
+			i += 2
+			continue
+		}
+		segLen := int(huge[i+2])<<8 | int(huge[i+3])
+		if segLen < 2 {
+			t.Fatalf("bad segment length %d at %d", segLen, i)
+		}
+		if marker == 0xC0 || marker == 0xC1 || marker == 0xC2 {
+			// payload: precision, height(2), width(2), ...
+			huge[i+5], huge[i+6] = 20000>>8, 20000&0xFF
+			huge[i+7], huge[i+8] = 20000>>8, 20000&0xFF
+			patched = true
+		}
+		if patched {
+			break
+		}
+		i += 2 + segLen
+	}
+	if !patched {
+		t.Fatal("no SOF segment found to patch")
+	}
+	if _, ok := jpegSOFInfo(huge); !ok {
+		t.Fatal("patched fixture must still carry a parseable SOF")
+	}
+
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "out.jpg")
+	// Cap check runs before crop validation: even a misaligned crop
+	// (which alone would be exit 1) must report the cap (exit 2).
+	for _, args := range [][]string{
+		{"tran", "--progressive", "-o", outPath, "-"},
+		{"tran", "--crop", "12x8+0+0", "-o", outPath, "-"},
+	} {
+		_, code, errStr := runCLI(t, args, huge)
+		if code != 2 {
+			t.Fatalf("%v: code = %d, want 2 (stderr=%q)", args, code, errStr)
+		}
+		if !strings.Contains(errStr, "100 megapixel limit") {
+			t.Fatalf("%v: stderr = %q, want the megapixel limit named", args, errStr)
+		}
+		if _, err := os.Lstat(outPath); !os.IsNotExist(err) {
+			t.Fatalf("%v: over-cap input created output (stat err = %v)", args, err)
+		}
+	}
+}
+
 func TestTranCropWithoutSOFIsInvalidJPEG(t *testing.T) {
 	in := encodeCropFixture(t, 32, 32, "--baseline", "--sample", "4:4:4")
 	truncated := in[:10] // SOI plus partial APP0: no parseable SOF
 	if len(truncated) < 2 || truncated[0] != 0xFF || truncated[1] != 0xD8 {
 		t.Fatal("fixture prefix must keep the SOI sniff passing")
 	}
-	out, code, errStr := runCLI(t, []string{"tran", "--crop", "16x16+0+0", "-"}, truncated)
-	if code != 2 {
-		t.Fatalf("code = %d, want 2 (stderr=%q)", code, errStr)
-	}
-	if len(out) != 0 {
-		t.Fatal("stdout must be empty on invalid JPEG")
+	// No parseable SOF means host crop validation is skipped and the
+	// guest is where the input fails (exit 2, guest stderr). The
+	// crop+rotate case is the two-pass path: its first guest pass
+	// fails the same way.
+	for _, args := range [][]string{
+		{"tran", "--crop", "16x16+0+0", "-"},
+		{"tran", "--crop", "16x16+0+0", "--rotate", "90", "-"},
+	} {
+		out, code, errStr := runCLI(t, args, truncated)
+		if code != 2 {
+			t.Fatalf("%v: code = %d, want 2 (stderr=%q)", args, code, errStr)
+		}
+		if len(out) != 0 {
+			t.Fatal("stdout must be empty on invalid JPEG")
+		}
+		if !strings.Contains(errStr, "jpegtran exited with exit code 1") ||
+			!strings.Contains(errStr, "Premature end of JPEG file") {
+			t.Fatalf("%v: stderr = %q, want guest exit code and stderr", args, errStr)
+		}
 	}
 }
 
@@ -297,6 +375,8 @@ func TestTranCropThenRotateFlipBothFlagOrders(t *testing.T) {
 		{"crop then rotate 270", "8x24+16+0", 8, 24, 16, 0, []string{"--rotate", "270"}, 270, ""},
 		{"crop then flip horizontal", "16x8+24+8", 16, 8, 24, 8, []string{"--flip", "horizontal"}, 0, "horizontal"},
 		{"crop then flip vertical", "24x16+8+8", 24, 16, 8, 8, []string{"--flip", "vertical"}, 0, "vertical"},
+		{"crop then rotate 90 flip horizontal", "24x16+8+8", 24, 16, 8, 8, []string{"--rotate", "90", "--flip", "horizontal"}, 90, "horizontal"},
+		{"crop then rotate 180 flip vertical", "16x16+16+8", 16, 16, 16, 8, []string{"--rotate", "180", "--flip", "vertical"}, 180, "vertical"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -555,6 +555,55 @@ func FuzzParseFlags(f *testing.F) {
 	})
 }
 
+func FuzzParseTranFlags(f *testing.F) {
+	for _, seed := range []string{
+		"",
+		"--progressive -",
+		"--rotate 90 --flip horizontal -",
+		"--flip vertical --strip -",
+		"--crop 16x16+0+0 -",
+		"--crop 0x8+0+0 --help",
+		"--rotate 45 -",
+		"--flip sideways -",
+		"--crop bogus -",
+		"--help",
+		"-o - --progressive -",
+		"--progressive --rotate 270 --crop 8x8+0+0 in.jpg",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, spec string) {
+		opts, _, err := parseTranFlags(strings.Fields(spec))
+		if err != nil {
+			return
+		}
+		switch opts.rotate {
+		case 0, 90, 180, 270:
+		default:
+			t.Fatalf("rotate %d invalid for %q", opts.rotate, spec)
+		}
+		switch opts.flip {
+		case "", "horizontal", "vertical":
+		default:
+			t.Fatalf("flip %q invalid for %q", opts.flip, spec)
+		}
+		if opts.cropSet {
+			c := opts.crop
+			const maxField = 1<<31 - 1
+			if c.w <= 0 || c.h <= 0 || c.x < 0 || c.y < 0 ||
+				c.w > maxField || c.h > maxField || c.x > maxField || c.y > maxField {
+				t.Fatalf("crop %+v outside parser bounds for %q", c, spec)
+			}
+		}
+		if opts.help {
+			return
+		}
+		if opts.input == "" {
+			t.Fatalf("empty input accepted for %q", spec)
+		}
+	})
+}
+
 func TestRunMissingInputFile(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{filepath.Join(t.TempDir(), "nope.ppm")}, bytes.NewReader(nil), &stdout, &stderr, false)

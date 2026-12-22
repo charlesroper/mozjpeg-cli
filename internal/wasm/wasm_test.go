@@ -79,8 +79,10 @@ func TestEncodeFailureReportsExitCodeAndStderr(t *testing.T) {
 }
 
 func TestRunnerRejectsCorruptModule(t *testing.T) {
-	if _, err := NewRunner([]byte("not a wasm module"), "cjpeg"); err == nil {
-		t.Fatal("NewRunner(corrupt bytes) succeeded, want error")
+	for _, prog := range []string{"cjpeg", "jpegtran"} {
+		if _, err := NewRunner([]byte("not a wasm module"), prog); err == nil {
+			t.Fatalf("NewRunner(corrupt bytes, %q) succeeded, want error", prog)
+		}
 	}
 }
 

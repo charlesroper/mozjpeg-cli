@@ -13,44 +13,18 @@ type tranStripSeg struct {
 	payload []byte
 }
 
-// tranStripSegments walks pre-SOS segments, collecting APPn and COM
-// (outputAppSegments is blind to COM).
+// tranStripSegments collects APPn and COM segments via
+// scanJPEGSegments (outputAppSegments is blind to COM).
 func tranStripSegments(t *testing.T, data []byte) []tranStripSeg {
 	t.Helper()
 	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
 		t.Fatalf("not a JPEG: % x", data[:min(4, len(data))])
 	}
 	var out []tranStripSeg
-	for i := 2; i+1 < len(data); {
-		if data[i] != 0xFF {
-			t.Fatalf("expected marker at %d, got % x", i, data[i:i+2])
+	for _, seg := range scanJPEGSegments(data) {
+		if (seg.marker >= 0xE0 && seg.marker <= 0xEF) || seg.marker == 0xFE {
+			out = append(out, tranStripSeg{seg.marker, seg.payload})
 		}
-		marker := data[i+1]
-		for marker == 0xFF {
-			i++
-			if i+1 >= len(data) {
-				t.Fatal("truncated marker")
-			}
-			marker = data[i+1]
-		}
-		switch {
-		case marker == 0xDA:
-			return out
-		case marker == 0x01 || (marker >= 0xD0 && marker <= 0xD9):
-			i += 2
-			continue
-		}
-		if i+3 >= len(data) {
-			t.Fatal("truncated segment header")
-		}
-		segLen := int(data[i+2])<<8 | int(data[i+3])
-		if segLen < 2 || i+2+segLen > len(data) {
-			t.Fatalf("bad segment length %d at %d", segLen, i)
-		}
-		if (marker >= 0xE0 && marker <= 0xEF) || marker == 0xFE {
-			out = append(out, tranStripSeg{marker, data[i+4 : i+2+segLen]})
-		}
-		i += 2 + segLen
 	}
 	return out
 }
