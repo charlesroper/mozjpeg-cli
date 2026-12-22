@@ -285,7 +285,8 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 // unsigned decimal fields required, lowercase x, '+' offsets only.
 // Unlike jpegtran's lenient grammar, omitted, negative or uppercase
 // forms are rejected, as are overflowing values. Zero width/height
-// parse here and are rejected by validateCropRect against the image.
+// are rejected here so the value fails before --help (see
+// validateCropRect's duplicate check, kept as a guard).
 func parseCrop(s string) (cropRect, error) {
 	const maxField = 1<<31 - 1
 	var rect cropRect
@@ -316,6 +317,9 @@ func parseCrop(s string) (cropRect, error) {
 		!expect('+') || !field(&rect.x) || !expect('+') || !field(&rect.y) ||
 		i != len(s) {
 		return cropRect{}, fmt.Errorf("invalid --crop %q (want WxH+X+Y, e.g. 16x16+8+8)", s)
+	}
+	if rect.w == 0 || rect.h == 0 {
+		return cropRect{}, fmt.Errorf("invalid --crop %s: width and height must be positive", rect)
 	}
 	return rect, nil
 }
@@ -401,9 +405,9 @@ func defaultTranOutput(input string) string {
 
 // runTran is tran mode: JPEG-only by content (SOI sniff), the same
 // output-safety contract as encode mode, jpegtran over WASI stdin.
-// Order: parse, TTY refusal, read input, sniff, crop validation,
-// output checks, guest, write. Crop combined with a geometric
-// transform runs two guest passes (see below); every other
+// Order: parse, TTY refusal, read input, sniff, pixel cap, crop
+// validation, output checks, guest, write. Crop combined with a
+// geometric transform runs two guest passes (see below); every other
 // combination is one pass. Exit codes mirror encode mode.
 func runTran(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) int {
 	opts, fs, err := parseTranFlags(args)
@@ -452,22 +456,25 @@ func runTran(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY boo
 		return 2
 	}
 
-	// Crop validation needs the input's dimensions and sampling
-	// grid, so it runs after the SOI sniff but before any output
-	// check or guest invocation: a misaligned crop (exit 1) must
-	// never create or modify an output file. Without a parseable
-	// SOF there is nothing to validate against — that is an
-	// invalid-JPEG failure (exit 2), not a usage error.
-	if opts.cropSet {
-		info, ok := jpegSOFInfo(data)
-		if !ok {
-			fmt.Fprintln(stderr, "mozjpeg tran: invalid JPEG: cannot find a parseable start-of-frame segment for --crop")
+	// Pixel-cap and crop validation need the input's dimensions
+	// (and, for crop, its sampling grid), so they run after the SOI
+	// sniff but before any output check or guest invocation: an
+	// over-cap input (exit 2) or a misaligned crop (exit 1) must
+	// never create or modify an output file. The cap is checked
+	// before crop validation. Without a parseable SOF there is
+	// nothing to check against, so host validation is skipped and
+	// the guest reports the invalid input (exit 2, guest stderr).
+	if info, ok := jpegSOFInfo(data); ok {
+		if int64(info.width)*int64(info.height) > maxPixels {
+			fmt.Fprintf(stderr, "mozjpeg tran: JPEG image %dx%d exceeds the 100 megapixel limit\n", info.width, info.height)
 			return 2
 		}
-		if err := validateCropRect(opts.crop, info); err != nil {
-			fmt.Fprintf(stderr, "mozjpeg tran: %v\n", err)
-			usage(stderr)
-			return 1
+		if opts.cropSet {
+			if err := validateCropRect(opts.crop, info); err != nil {
+				fmt.Fprintf(stderr, "mozjpeg tran: %v\n", err)
+				usage(stderr)
+				return 1
+			}
 		}
 	}
 
