@@ -189,14 +189,19 @@ func cjpegArgs(o options) []string {
 
 const tranUsageText = `Usage: mozjpeg tran [flags] <input>
 
-Losslessly transform a JPEG in place on its stored pixels (currently:
-re-pack as progressive). Metadata is preserved.
+Losslessly transform a JPEG in place on its stored pixels: re-pack
+as progressive, rotate, flip, or strip metadata. Metadata is
+preserved unless --strip is given. When --rotate and --flip are
+combined, the image is rotated first and then flipped.
 
 Input "-" reads from stdin; with no --output the JPEG is written to stdout.
 `
 
 type tranOptions struct {
 	progressive bool
+	rotate      int
+	flip        string
+	strip       bool
 	output      string
 	force       bool
 	help        bool
@@ -211,6 +216,9 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 	fs.SetOutput(io.Discard)
 	fs.SortFlags = false
 	progressive := fs.Bool("progressive", false, "re-pack as a progressive JPEG (decoded pixels unchanged)")
+	rotate := fs.Int("rotate", 0, "rotate stored pixels clockwise by 90, 180 or 270 degrees")
+	flip := fs.String("flip", "", "flip stored pixels: horizontal mirrors left-right (each row reversed), vertical mirrors top-bottom (each column reversed)")
+	strip := fs.Bool("strip", false, "drop all metadata instead of preserving it")
 	output := fs.StringP("output", "o", "", "output JPEG path ('-' for stdout); default: input name with .tran.jpg extension, or stdout for '-' input")
 	force := fs.Bool("force", false, "overwrite an existing output file")
 	help := fs.BoolP("help", "h", false, "show help")
@@ -221,6 +229,9 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 	}
 	opts := tranOptions{
 		progressive: *progressive,
+		rotate:      *rotate,
+		flip:        *flip,
+		strip:       *strip,
 		output:      *output,
 		force:       *force,
 		help:        *help,
@@ -228,11 +239,17 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 	if fs.Changed("output") && *output == "" {
 		return opts, fs, fmt.Errorf("--output must not be empty")
 	}
+	if fs.Changed("rotate") && *rotate != 90 && *rotate != 180 && *rotate != 270 {
+		return opts, fs, fmt.Errorf("--rotate must be 90, 180 or 270, got %d", *rotate)
+	}
+	if fs.Changed("flip") && *flip != "horizontal" && *flip != "vertical" {
+		return opts, fs, fmt.Errorf("invalid --flip %q (want horizontal or vertical)", *flip)
+	}
 	if opts.help {
 		return opts, fs, nil
 	}
-	if !opts.progressive {
-		return opts, fs, fmt.Errorf("no operation specified (want --progressive)")
+	if !opts.progressive && opts.rotate == 0 && opts.flip == "" && !opts.strip {
+		return opts, fs, fmt.Errorf("no operation specified (want --progressive, --rotate, --flip or --strip)")
 	}
 	if fs.NArg() != 1 {
 		return opts, fs, fmt.Errorf("expected exactly one input file")
@@ -243,13 +260,53 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 
 // tranArgs translates validated options to jpegtran switches. jpegtran's
 // default is -copy comments, which would silently drop metadata, so
-// -copy all is always passed now (later tickets add --strip).
+// -copy all or -copy none is always passed explicitly.
 func tranArgs(o tranOptions) []string {
-	args := []string{"-copy", "all"}
+	copyMode := "all"
+	if o.strip {
+		copyMode = "none"
+	}
+	args := []string{"-copy", copyMode}
 	if o.progressive {
 		args = append(args, "-progressive")
 	}
-	return args
+	return append(args, netTransformArgs(o.rotate, o.flip)...)
+}
+
+// netTransformArgs composes --rotate/--flip into the single geometric
+// switch jpegtran executes. Composition is rotate first, then flip;
+// never pass -perfect or -trim (they would reject or alter transforms
+// on non-MCU-multiple dimensions).
+func netTransformArgs(rotate int, flip string) []string {
+	if flip != "" && rotate != 0 {
+		switch flip {
+		case "horizontal":
+			switch rotate {
+			case 90:
+				return []string{"-transpose"}
+			case 180:
+				return []string{"-flip", "vertical"}
+			case 270:
+				return []string{"-transverse"}
+			}
+		case "vertical":
+			switch rotate {
+			case 90:
+				return []string{"-transverse"}
+			case 180:
+				return []string{"-flip", "horizontal"}
+			case 270:
+				return []string{"-transpose"}
+			}
+		}
+	}
+	if rotate != 0 {
+		return []string{"-rotate", strconv.Itoa(rotate)}
+	}
+	if flip != "" {
+		return []string{"-flip", flip}
+	}
+	return nil
 }
 
 func defaultTranOutput(input string) string {
