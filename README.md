@@ -1,10 +1,12 @@
 # mozjpeg-cli
 
-`mozjpeg` encodes PNG, JPEG and binary PPM/PGM images to JPEG with MozJPEG.
-The MozJPEG encoder runs as WebAssembly inside the Go process, so one
-executable works on Linux, macOS and Windows without `cgo` or a separate
-runtime. Release archives are published for five platforms: Linux amd64 and
-arm64, macOS amd64 and arm64, and Windows amd64.
+`mozjpeg` encodes PNG, JPEG and binary PPM/PGM images to JPEG with
+MozJPEG, and losslessly transforms existing JPEGs with its `tran`
+subcommand. The MozJPEG encoder runs as WebAssembly inside the Go
+process, so one executable works on Linux, macOS and Windows without
+`cgo` or a separate runtime. Release archives are published for five
+platforms: Linux amd64 and arm64, macOS amd64 and arm64, and Windows
+amd64.
 
 This is an unofficial project. It is not affiliated with Mozilla or the
 upstream MozJPEG project.
@@ -75,8 +77,8 @@ on your `PATH`, add it. Verify the installation with
 `mozjpeg-cli --version`.
 
 Release and source builds name the binary `mozjpeg` explicitly. The embedded
-`cjpeg.wasm` module is committed to the repository, so this build works
-offline.
+`cjpeg.wasm` and `jpegtran.wasm` modules are committed to the repository, so
+this build works offline.
 
 ### Build from source
 
@@ -122,7 +124,7 @@ is always JPEG. Flags may appear before or after the input path. Run
 | `--background` | `#ffffff` | Colour (`#rrggbb`) used to flatten transparency. |
 | `--strip` | off | Drop all metadata. EXIF orientation is applied to the pixels first. |
 | `--force` | off | Overwrite an existing output file or the input file. |
-| `--version` | | Print the tool, MozJPEG, wazero and Go versions, the `cjpeg.wasm` SHA-256 and the OS/arch, then exit. |
+| `--version` | | Print the tool, MozJPEG, wazero and Go versions, the `cjpeg.wasm` and `jpegtran.wasm` SHA-256 hashes and the OS/arch, then exit. |
 | `-h`, `--help` | | Print usage, then exit. |
 
 ### Behaviour
@@ -145,6 +147,65 @@ is always JPEG. Flags may appear before or after the input path. Run
   because JPEG has no alpha channel.
 - Exit codes: `0` on success, `1` for a usage error and `2` for a read,
   decode, encode or write error.
+
+### Transform a JPEG with `tran`
+
+`mozjpeg tran` performs a lossless transform on a finished JPEG. It
+rearranges the stored blocks or metadata without decoding and
+re-encoding the image, so the pixels are not recompressed. Name at
+least one operation: a bare `tran` is a usage error. You can combine
+operations in one invocation. Run `mozjpeg tran --help` for the full
+flag list.
+
+```bash
+# Re-pack a baseline JPEG as progressive (pixels unchanged)
+mozjpeg tran --progressive -o web.jpg photo.jpg
+
+# Rotate clockwise by 90, 180 or 270 degrees
+mozjpeg tran --rotate 90 -o upright.jpg photo.jpg
+
+# Flip: horizontal mirrors left-right, vertical mirrors top-bottom
+mozjpeg tran --flip horizontal -o mirrored.jpg scan.jpg
+
+# Crop to a block-aligned WxH+X+Y rectangle in stored-image coordinates
+mozjpeg tran --crop 640x480+160+160 -o cropped.jpg photo.jpg
+
+# Strip all metadata
+mozjpeg tran --strip -o shared.jpg photo.jpg
+
+# Combine operations, for example rotate and strip in one pass
+mozjpeg tran --rotate 90 --strip -o upright.jpg phone.jpg
+```
+
+- The input must be JPEG by content, not by file name. PNG, PPM and
+  other formats are rejected. Baseline, progressive, grayscale and
+  CMYK JPEGs are accepted.
+- If you omit `--output`, `mozjpeg tran` writes `<base>.tran.jpg`
+  alongside the input, so the source file is never the output by
+  default. It refuses to overwrite an existing output, or an output
+  that is the input file, unless you pass `--force`.
+- Use `-` as the input to read stdin. With `-` input and no
+  `--output`, the JPEG is written to stdout, as it is with `-o -`.
+  `mozjpeg tran` refuses to write a binary JPEG to a terminal.
+- Metadata is preserved by default, including EXIF, ICC profile and
+  comments. `--strip` drops all metadata. Unlike encode mode,
+  `--strip` in tran mode does not apply EXIF orientation to the
+  pixels, because the pixels are never decoded.
+- Crop is block-aligned only: `x`, `y`, width and height must each
+  align to the image's MCU block grid, and a misaligned rectangle is
+  rejected before any output is written. There is no imperfect crop.
+  Coordinates refer to the stored image from its top-left corner, and
+  the crop is applied before any rotate or flip, whatever order the
+  flags are in.
+- When `--rotate` and `--flip` are combined, the image is rotated
+  first and then flipped.
+- After a rotate or flip, a non-1 EXIF orientation tag is reset to 1
+  (an orientation reset), preserving the rest of the EXIF, so viewers
+  do not apply the stale tag a second time. Crop, progressive re-pack
+  and strip on their own never reset it.
+- Exit codes: `0` on success, `1` for a usage error (bad flag values,
+  no operation, misaligned crop) and `2` for an input or processing
+  failure.
 
 ## Defaults
 
@@ -169,8 +230,9 @@ per-sample data.
 ## Known limitations
 
 - Inputs are limited to PNG, JPEG and binary PPM/PGM. WebP, AVIF, BMP,
-  TIFF and HEIC inputs are rejected. `mozjpeg` does not resize, crop, search
-  for a quality setting or process folders in batch.
+  TIFF and HEIC inputs are rejected. `mozjpeg` does not resize, search
+  for a quality setting or process folders in batch. Cropping is
+  available only as a block-aligned `tran` operation, not in encode mode.
 - CMYK and YCCK JPEG inputs (four components) are rejected. Pixel values
   are never converted between colour spaces: `mozjpeg` preserves an ICC
   profile verbatim and passes the pixels through unchanged.
@@ -181,8 +243,6 @@ per-sample data.
   output.
 - The release binaries are not code-signed or notarised, so macOS
   Gatekeeper and Windows SmartScreen may warn on first run.
-- Lossless transforms are planned as a `tran` subcommand for version 0.2.0
-  (issue #1) and are not part of this release.
 
 ## Development
 

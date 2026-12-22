@@ -189,8 +189,8 @@ func cjpegArgs(o options) []string {
 
 const tranUsageText = `Usage: mozjpeg tran [flags] <input>
 
-Losslessly transform a JPEG in place on its stored pixels: re-pack
-as progressive, rotate, flip, crop, or strip metadata. Metadata is
+Losslessly transform a JPEG's stored pixels: re-pack as progressive,
+rotate, flip, crop, or strip metadata. Metadata is
 preserved unless --strip is given. When --rotate and --flip are
 combined, the image is rotated first and then flipped. --crop is in
 stored-image coordinates, applied before any rotation or flip

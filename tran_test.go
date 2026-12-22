@@ -364,12 +364,12 @@ func TestTranHelpShowsOnlyTranFlags(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%v: code = %d, want 0", args, code)
 		}
-		for _, want := range []string{"Usage: mozjpeg tran", "--progressive", "--force", "--output"} {
+		for _, want := range []string{"Usage: mozjpeg tran", "--progressive", "--rotate", "90, 180 or 270", "clockwise", "--flip", "horizontal", "vertical", "--crop", "WxH+X+Y", "--strip", "-o", "--output", ".tran.jpg", "--force", "-h", "--help"} {
 			if !strings.Contains(string(out), want) {
 				t.Fatalf("%v help %q does not mention %s", args, out, want)
 			}
 		}
-		for _, banned := range []string{"--quality", "--baseline", "--sample"} {
+		for _, banned := range []string{"--quality", "--baseline", "--sample", "in place"} {
 			if strings.Contains(string(out), banned) {
 				t.Fatalf("%v help %q must not mention encode flag %s", args, out, banned)
 			}
@@ -394,7 +394,8 @@ func TestRunVersionReportsJpegtranModule(t *testing.T) {
 	}
 	sum := sha256.Sum256(wasm.JpegtranModuleBytes())
 	sumHex := hex.EncodeToString(sum[:])
-	for _, want := range []string{"cjpeg.wasm sha256", "jpegtran.wasm sha256 " + sumHex} {
+	encSum := sha256.Sum256(wasm.ModuleBytes())
+	for _, want := range []string{"cjpeg.wasm sha256 " + hex.EncodeToString(encSum[:]), "jpegtran.wasm sha256 " + sumHex} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("version output %q does not contain %q", out, want)
 		}
