@@ -260,7 +260,8 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 
 // tranArgs translates validated options to jpegtran switches. jpegtran's
 // default is -copy comments, which would silently drop metadata, so
-// -copy all or -copy none is always passed explicitly.
+// -copy all is passed explicitly unless --strip selects -copy none.
+// Strip never bakes EXIF orientation into the pixels.
 func tranArgs(o tranOptions) []string {
 	copyMode := "all"
 	if o.strip {
