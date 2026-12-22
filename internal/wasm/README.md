@@ -1,14 +1,18 @@
-# Embedded cjpeg.wasm
+# Embedded wasm modules
 
-`cjpeg.wasm` is the stripped MozJPEG `cjpeg` encoder compiled to WASI
-Preview 1 and committed to the repository (ADR 0002), so a fresh clone
-builds offline and `go install …@latest` works. The Go code in this
-package will embed it (ticket #4).
+`cjpeg.wasm` is the stripped MozJPEG `cjpeg` encoder and
+`jpegtran.wasm` is the stripped MozJPEG `jpegtran` lossless
+transformer, both compiled to WASI Preview 1 and committed to the
+repository (ADR 0002), so a fresh clone builds offline and
+`go install …@latest` works. The Go code in this package embeds
+both. Stripped sizes: `jpegtran.wasm` (400,829 bytes) is smaller
+than `cjpeg.wasm` (585,692 bytes) — no order-of-magnitude growth.
 
-SHA-256 of the committed module:
+SHA-256 of the committed modules:
 
 ```
-5f1af946929990d4ac800667287f757b7ddfb0ee5e6b7930b7544fb4125a9af6  cjpeg.wasm
+5f1af946929990d4ac800667287f757b7ddfb0ee5e6b7930b7544fb4125a9af6  cjpeg.wasm (585,692 bytes)
+b6a41bd9fd06c5949a48fb23799f5150f16bd0fd078622802a4e5660b3fc3df6  jpegtran.wasm (400,829 bytes)
 ```
 
 ## Verifying guest behaviour
@@ -16,7 +20,9 @@ SHA-256 of the committed module:
 Verify guest behaviour through the Go test seams rather than ad-hoc
 WASI runtimes: `TestEncodePPMOverNonSeekableStdin` and
 `TestEncodePGMOverNonSeekableStdin` in `wasm_test.go` (non-seekable
-stdin, ADR 0003), and `TestRunAcceptsHeaderEdgeCases` in the root
+stdin, ADR 0003), `TestTransformJPEGOverNonSeekableStdin` and
+`TestRunnerAcceptsInjectedJpegtranModuleBytes` for the `jpegtran`
+module, and `TestRunAcceptsHeaderEdgeCases` in the root
 `main_test.go` (header comments, CRLF separators, 16-bit maxval).
 
 Two guest stdin conditions apply:
@@ -46,6 +52,21 @@ The wrapper (`cjpegArgs` in the root `main.go`) passes these switches:
 
 For tests (`parseSOF` in the root `main_test.go`): baseline output uses start-of-frame marker `FFC0` and progressive output uses `FFC2`. The first component sampling byte is `0x22` for `4:2:0`, `0x21` for `4:2:2` and `0x11` for `4:4:4`.
 
+## jpegtran switches used by the wrapper
+
+The wrapper (`tranArgs` in the root `main.go`) passes these switches
+to the `jpegtran` guest over stdin (no file arguments):
+
+| Wrapper flag | jpegtran switch |
+| --- | --- |
+| `--progressive` | `-progressive` |
+| (always; preserves metadata by default) | `-copy all` |
+
+`-copy all` is passed explicitly because the guest's own default
+(`-copy comments`) would silently drop EXIF/ICC/IPTC and other APP
+segments. No `-perfect`, `-trim`, `-revert`, or `-` file argument is
+ever passed.
+
 ## Provenance
 
 Recipe reused with attribution from picrunch's
@@ -70,10 +91,12 @@ The exact archive URLs are:
 The x86_64 pins match picrunch's; the arm64 pins are the wasi-sdk GitHub
 release asset digest and cmake.org's `cmake-3.31.9-SHA-256.txt` entry.
 Both host builds produce the same `cjpeg.wasm` hash above.
+`jpegtran.wasm` is built by the same recipe with the
+`jpegtran-static` target; CI (x86_64) verifies its hash the same way.
 
 Build settings:
 
-- CMake target: `cjpeg-static`
+- CMake target: `cjpeg-static` (encoder), `jpegtran-static` (transformer)
 - `-DCMAKE_TOOLCHAIN_FILE=<wasi-sdk>/share/cmake/wasi-sdk-p1.cmake`
 - `-DCMAKE_BUILD_TYPE=Release -DBUILD=wasm`
 - `-DWITH_SIMD=OFF -DENABLE_SHARED=OFF -DPNG_SUPPORTED=OFF -DWITH_TURBOJPEG=OFF`
@@ -81,8 +104,8 @@ Build settings:
 - `llvm-strip` applied to the result (removes build-path bytes)
 
 `PNG_SUPPORTED=OFF` is deliberate: the Go wrapper decodes PNG itself and
-feeds `cjpeg` PPM over stdin (ADR 0003). `jpegtran.wasm` is deferred to
-v0.2.0 (issue #1).
+feeds `cjpeg` PPM over stdin (ADR 0003), and `jpegtran` only ever
+receives JPEG bytes over stdin from the wrapper.
 
 
 ## Rebuilding
@@ -91,10 +114,13 @@ Linux hosts only (the pinned toolchains are the linux archives):
 
 ```sh
 ./internal/wasm/build.sh /path/to/work-dir internal/wasm/cjpeg.wasm
-sha256sum internal/wasm/cjpeg.wasm
+./internal/wasm/build.sh /path/to/work-dir internal/wasm/jpegtran.wasm jpegtran-static
+sha256sum internal/wasm/cjpeg.wasm internal/wasm/jpegtran.wasm
 ```
 
-`build.sh` downloads the three pinned archives into the work directory,
-verifies each SHA-256, builds, strips, and prints the resulting hash.
-CI (`.github/workflows/wasm.yml`) runs the same script and fails if the
-rebuilt hash differs from the committed module.
+The optional third argument is the CMake target (default
+`cjpeg-static`). `build.sh` downloads the three pinned archives into
+the work directory, verifies each SHA-256, builds, strips, and prints
+the resulting hash. CI (`.github/workflows/wasm.yml`) runs the same
+script for both modules and fails if either rebuilt hash differs
+from the committed module.

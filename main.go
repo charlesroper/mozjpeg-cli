@@ -40,6 +40,9 @@ Encode a PNG, JPEG, or binary PPM (P6) or PGM (P5) image to JPEG using MozJPEG.
 Transparent pixels are flattened onto --background.
 
 Input "-" reads from stdin; with no --output the JPEG is written to stdout.
+
+Subcommands:
+  tran    losslessly transform a JPEG (see "mozjpeg tran --help")
 `
 
 // version is the tool version, set by release builds via
@@ -165,8 +168,9 @@ func versionText() string {
 		}
 	}
 	sum := sha256.Sum256(wasm.ModuleBytes())
-	return fmt.Sprintf("mozjpeg %s\nMozJPEG version %s\nwazero version %s\ncjpeg.wasm sha256 %s\nGo %s\nOS/arch %s/%s\n",
-		v, mozJPEGVersion, wazeroVersion, hex.EncodeToString(sum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	tranSum := sha256.Sum256(wasm.JpegtranModuleBytes())
+	return fmt.Sprintf("mozjpeg %s\nMozJPEG version %s\nwazero version %s\ncjpeg.wasm sha256 %s\njpegtran.wasm sha256 %s\nGo %s\nOS/arch %s/%s\n",
+		v, mozJPEGVersion, wazeroVersion, hex.EncodeToString(sum[:]), hex.EncodeToString(tranSum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
 // cjpegArgs translates validated options to cjpeg switches.
@@ -183,9 +187,167 @@ func cjpegArgs(o options) []string {
 	return append(args, "-sample", sampleFactors[o.sample])
 }
 
+const tranUsageText = `Usage: mozjpeg tran [flags] <input>
+
+Losslessly transform a JPEG in place on its stored pixels (currently:
+re-pack as progressive). Metadata is preserved.
+
+Input "-" reads from stdin; with no --output the JPEG is written to stdout.
+`
+
+type tranOptions struct {
+	progressive bool
+	output      string
+	force       bool
+	help        bool
+	input       string
+}
+
+// parseTranFlags parses tran args and validates them (see
+// parseFlags for encode mode). A bare tran with no operation is a
+// usage error, as is a wrong number of positional inputs.
+func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
+	fs := pflag.NewFlagSet("mozjpeg tran", pflag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.SortFlags = false
+	progressive := fs.Bool("progressive", false, "re-pack as a progressive JPEG (decoded pixels unchanged)")
+	output := fs.StringP("output", "o", "", "output JPEG path ('-' for stdout); default: input name with .tran.jpg extension, or stdout for '-' input")
+	force := fs.Bool("force", false, "overwrite an existing output file")
+	help := fs.BoolP("help", "h", false, "show help")
+	fs.Usage = func() {}
+
+	if err := fs.Parse(args); err != nil {
+		return tranOptions{}, fs, err
+	}
+	opts := tranOptions{
+		progressive: *progressive,
+		output:      *output,
+		force:       *force,
+		help:        *help,
+	}
+	if fs.Changed("output") && *output == "" {
+		return opts, fs, fmt.Errorf("--output must not be empty")
+	}
+	if opts.help {
+		return opts, fs, nil
+	}
+	if !opts.progressive {
+		return opts, fs, fmt.Errorf("no operation specified (want --progressive)")
+	}
+	if fs.NArg() != 1 {
+		return opts, fs, fmt.Errorf("expected exactly one input file")
+	}
+	opts.input = fs.Arg(0)
+	return opts, fs, nil
+}
+
+// tranArgs translates validated options to jpegtran switches. jpegtran's
+// default is -copy comments, which would silently drop metadata, so
+// -copy all is always passed now (later tickets add --strip).
+func tranArgs(o tranOptions) []string {
+	args := []string{"-copy", "all"}
+	if o.progressive {
+		args = append(args, "-progressive")
+	}
+	return args
+}
+
+func defaultTranOutput(input string) string {
+	return strings.TrimSuffix(input, filepath.Ext(input)) + ".tran.jpg"
+}
+
+// runTran is tran mode: JPEG-only by content (SOI sniff), the same
+// output-safety contract as encode mode, one jpegtran pass over WASI
+// stdin. Order: parse, TTY refusal, read input, sniff, output
+// checks, guest, write. Exit codes mirror encode mode.
+func runTran(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) int {
+	opts, fs, err := parseTranFlags(args)
+	usage := func(w io.Writer) {
+		fmt.Fprint(w, tranUsageText)
+		var b bytes.Buffer
+		fs.SetOutput(&b)
+		fs.PrintDefaults()
+		fs.SetOutput(io.Discard)
+		fmt.Fprint(w, b.String())
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "mozjpeg tran: %v\n", err)
+		usage(stderr)
+		return 1
+	}
+	if opts.help {
+		usage(stdout)
+		return 0
+	}
+
+	input := opts.input
+	toStdout := opts.output == "-" || (opts.output == "" && input == "-")
+	if toStdout && isTTY {
+		fmt.Fprintln(stderr, "mozjpeg tran: refusing to write binary JPEG to a terminal; use -o <file> or redirect stdout")
+		usage(stderr)
+		return 1
+	}
+
+	var data []byte
+	if input == "-" {
+		data, err = io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: read stdin: %v\n", err)
+			return 2
+		}
+	} else {
+		data, err = os.ReadFile(input)
+		if err != nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: read %s: %v\n", input, err)
+			return 2
+		}
+	}
+	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+		fmt.Fprintln(stderr, "mozjpeg tran: unsupported input format (supported format: JPEG)")
+		return 2
+	}
+
+	outPath := opts.output
+	if outPath == "" && !toStdout {
+		outPath = defaultTranOutput(input)
+	}
+	if !toStdout && !opts.force {
+		if input != "-" && samePath(input, outPath) {
+			fmt.Fprintf(stderr, "mozjpeg tran: refusing to overwrite input file %s (use --force or a different --output)\n", outPath)
+			return 2
+		}
+		if _, err := os.Lstat(outPath); err == nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: refusing to overwrite existing file %s (use --force or a different --output)\n", outPath)
+			return 2
+		}
+	}
+
+	jpegData, err := wasm.Transform(bytes.NewReader(data), tranArgs(opts)...)
+	if err != nil {
+		fmt.Fprintf(stderr, "mozjpeg tran: transform: %v\n", err)
+		return 2
+	}
+
+	if toStdout {
+		if _, err := stdout.Write(jpegData); err != nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: write stdout: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+	if err := writeFileAtomic(outPath, jpegData, opts.force); err != nil {
+		fmt.Fprintf(stderr, "mozjpeg tran: write %s: %v\n", outPath, err)
+		return 2
+	}
+	return 0
+}
+
 // Run is the testable CLI entrypoint. Exit codes: 0 success,
 // 1 usage error, 2 I/O, validation or encode error.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) int {
+	if len(args) > 0 && args[0] == "tran" {
+		return runTran(args[1:], stdin, stdout, stderr, isTTY)
+	}
 	opts, fs, err := parseFlags(args)
 	usage := func(w io.Writer) {
 		fmt.Fprint(w, usageText)

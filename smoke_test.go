@@ -73,4 +73,15 @@ func TestBinarySmoke(t *testing.T) {
 	if w, h := decodeDims(t, data); w != 4 || h != 2 {
 		t.Fatalf("dimensions = %dx%d, want 4x2", w, h)
 	}
+
+	// The shipped binary must also embed jpegtran.wasm: re-pack the
+	// encoded JPEG as progressive over stdin/stdout.
+	prog := run(data, "tran", "--progressive", "-")
+	checkJPEG(prog)
+	if sof := parseSOF(t, prog); sof.marker != 0xC2 {
+		t.Fatalf("tran output SOF marker = FF%02X, want FFC2 (progressive)", sof.marker)
+	}
+	if w, h := decodeDims(t, prog); w != 4 || h != 2 {
+		t.Fatalf("tran dimensions = %dx%d, want 4x2", w, h)
+	}
 }

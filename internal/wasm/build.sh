@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Rebuild the stripped cjpeg.wasm from pinned sources. Recipe reused from
+# Rebuild a stripped wasm module (cjpeg.wasm by default, or jpegtran.wasm
+# with the jpegtran-static target) from pinned sources. Recipe reused from
 # picrunch's .github/workflows/wasi.yml (mozjpeg job); see README.md.
-# Usage: build.sh <work-dir> <output-wasm> (Linux hosts only: the pinned
-# wasi-sdk and CMake archives are the linux builds)
+# Usage: build.sh <work-dir> <output-wasm> [target] (Linux hosts only: the
+# pinned wasi-sdk and CMake archives are the linux builds)
 set -euo pipefail
 if [[ "$(uname -s)" != Linux ]]; then
   echo "build.sh supports Linux hosts only (got $(uname -s))" >&2
@@ -36,8 +37,9 @@ esac
 # Fixed so any __DATE__/__TIME__ expansions cannot drift between rebuilds.
 export SOURCE_DATE_EPOCH="1660521600"
 
-work="${1:?usage: build.sh <work-dir> <output-wasm>}"
-out="${2:?usage: build.sh <work-dir> <output-wasm>}"
+work="${1:?usage: build.sh <work-dir> <output-wasm> [target]}"
+out="${2:?usage: build.sh <work-dir> <output-wasm> [target]}"
+target="${3:-cjpeg-static}"
 case "$work" in /*) ;; *) work="$PWD/$work" ;; esac
 case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
 mkdir -p "$work" "$(dirname "$out")"
@@ -73,8 +75,8 @@ cmake="$work/cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}/bin/cmake"
   -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \
   -DCMAKE_BUILD_TYPE=Release -DBUILD=wasm \
   -DWITH_SIMD=OFF -DENABLE_SHARED=OFF -DPNG_SUPPORTED=OFF -DWITH_TURBOJPEG=OFF
-"$cmake" --build "$work/build" --target cjpeg-static
-cp "$work/build/cjpeg-static" "$out"
+"$cmake" --build "$work/build" --target "$target"
+cp "$work/build/$target" "$out"
 # Strip DWARF/name sections: smaller, and removes build-path bytes so the
 # hash does not depend on the build directory.
 "$sdk/bin/llvm-strip" "$out"

@@ -1,7 +1,8 @@
 name: Wasm module
 
-# Rebuild cjpeg.wasm from the pinned sources in internal/wasm/build.sh
-# and fail if its SHA-256 differs from the committed module (ADR 0002).
+# Rebuild cjpeg.wasm and jpegtran.wasm from the pinned sources in
+# internal/wasm/build.sh and fail if either SHA-256 differs from the
+# committed module (ADR 0002).
 
 on:
   pull_request:
@@ -28,20 +29,25 @@ jobs:
           persist-credentials: false
       - name: Shellcheck build script
         run: shellcheck internal/wasm/build.sh
-      - name: Rebuild cjpeg.wasm and compare hashes
+      - name: Rebuild wasm modules and compare hashes
         run: |
           set -euo pipefail
-          ./internal/wasm/build.sh "$RUNNER_TEMP/wasi-build" "$RUNNER_TEMP/cjpeg.wasm"
-          committed=$(sha256sum internal/wasm/cjpeg.wasm)
-          rebuilt=$(sha256sum "$RUNNER_TEMP/cjpeg.wasm")
-          echo "committed: $committed"
-          echo "rebuilt:   $rebuilt"
-          if ! grep -qF "${rebuilt%% *}" internal/wasm/README.md; then
-            echo "internal/wasm/README.md does not record the rebuilt hash; update it and commit" >&2
-            exit 1
-          fi
-          if [[ "${committed%% *}" != "${rebuilt%% *}" ]]; then
-            echo "cjpeg.wasm hash mismatch: rebuild internal/wasm/cjpeg.wasm with internal/wasm/build.sh and commit the result" >&2
-            exit 1
-          fi
-          echo "cjpeg.wasm hash matches the committed module"
+          for spec in "cjpeg-static cjpeg.wasm" "jpegtran-static jpegtran.wasm"; do
+            set -- $spec
+            target="$1"
+            module="$2"
+            ./internal/wasm/build.sh "$RUNNER_TEMP/wasi-build-$module" "$RUNNER_TEMP/$module" "$target"
+            committed=$(sha256sum "internal/wasm/$module")
+            rebuilt=$(sha256sum "$RUNNER_TEMP/$module")
+            echo "$module committed: $committed ($(stat -c%s "internal/wasm/$module") bytes)"
+            echo "$module rebuilt:   $rebuilt"
+            if ! grep -qF "${rebuilt%% *}" internal/wasm/README.md; then
+              echo "internal/wasm/README.md does not record the rebuilt $module hash; update it and commit" >&2
+              exit 1
+            fi
+            if [[ "${committed%% *}" != "${rebuilt%% *}" ]]; then
+              echo "$module hash mismatch: rebuild internal/wasm/$module with internal/wasm/build.sh and commit the result" >&2
+              exit 1
+            fi
+            echo "$module hash matches the committed module"
+          done
