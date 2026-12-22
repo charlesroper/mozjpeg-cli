@@ -43,9 +43,6 @@ type Runner struct {
 // used for argv0 and in error messages; the injection seam for tests
 // and CI-rebuilt modules; there is no public --wasm CLI flag).
 func NewRunner(module []byte, prog string) (*Runner, error) {
-	if prog == "" {
-		prog = "cjpeg"
-	}
 	ctx := context.Background()
 	rt := wazero.NewRuntime(ctx)
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {

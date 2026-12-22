@@ -213,6 +213,11 @@ type tranOptions struct {
 	input       string
 }
 
+// hasGeometric reports whether a rotate or flip was requested.
+func (o tranOptions) hasGeometric() bool {
+	return o.rotate != 0 || o.flip != ""
+}
+
 // cropRect is a --crop rectangle: width x height + x + y, in
 // stored-image coordinates.
 type cropRect struct {
@@ -271,7 +276,7 @@ func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
 	if opts.help {
 		return opts, fs, nil
 	}
-	if !opts.progressive && opts.rotate == 0 && opts.flip == "" && !opts.cropSet && !opts.strip {
+	if !opts.progressive && !opts.hasGeometric() && !opts.cropSet && !opts.strip {
 		return opts, fs, fmt.Errorf("no operation specified (want --progressive, --rotate, --flip, --crop or --strip)")
 	}
 	if fs.NArg() != 1 {
@@ -503,15 +508,15 @@ func runTran(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY boo
 	// without a geometric transform is a single pass with the
 	// stored rectangle and the user's flags.
 	var jpegData []byte
-	if opts.cropSet && (opts.rotate != 0 || opts.flip != "") {
+	if opts.cropSet && opts.hasGeometric() {
 		cropped, passErr := wasm.Transform(bytes.NewReader(data), "-copy", "all", "-crop", opts.crop.String())
 		if passErr != nil {
 			fmt.Fprintf(stderr, "mozjpeg tran: transform: %v\n", passErr)
 			return 2
 		}
-		second := opts
-		second.cropSet = false
-		jpegData, err = wasm.Transform(bytes.NewReader(cropped), tranArgs(second)...)
+		secondPass := opts
+		secondPass.cropSet = false
+		jpegData, err = wasm.Transform(bytes.NewReader(cropped), tranArgs(secondPass)...)
 	} else {
 		jpegData, err = wasm.Transform(bytes.NewReader(data), tranArgs(opts)...)
 	}
@@ -525,7 +530,7 @@ func runTran(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY boo
 	// second time: patch it to 1 in place. Strip runs never reset
 	// (the tag is already gone with all other metadata); absent or
 	// malformed orientation is treated as 1 and left untouched.
-	if (opts.rotate != 0 || opts.flip != "") && !opts.strip {
+	if opts.hasGeometric() && !opts.strip {
 		resetJpegExifOrientation(jpegData)
 	}
 
@@ -759,6 +764,17 @@ func pngBitDepth(data []byte) int {
 	return int(data[24])
 }
 
+// isSOFMarker reports whether marker is a start-of-frame marker.
+// DHT (0xC4), JPG (0xC8) and DAC (0xCC) sit inside the 0xC0-0xCF
+// range but are not start-of-frame markers.
+func isSOFMarker(marker byte) bool {
+	switch marker {
+	case 0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF:
+		return true
+	}
+	return false
+}
+
 // jpegSOFComponents returns the component count of the first JPEG
 // start-of-frame segment, or 0 if none is found. Four components
 // means a CMYK (or YCCK) JPEG, which we reject before decoding.
@@ -786,8 +802,7 @@ func jpegSOFComponents(data []byte) int {
 		if segLen < 2 {
 			return 0
 		}
-		switch marker {
-		case 0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF:
+		if isSOFMarker(marker) {
 			return int(data[i+9])
 		}
 		i += 2 + segLen
@@ -796,14 +811,13 @@ func jpegSOFComponents(data []byte) int {
 }
 
 // jpegSOFGeometry is the first start-of-frame segment's geometry: image
-// dimensions, component count and MCU grid size in pixels. The grid
+// dimensions and MCU grid size in pixels. The grid
 // is Hmax*8 by Vmax*8 over the per-component sampling factors for
 // two or more components; a single-component (grayscale) image
 // always uses an 8x8 grid regardless of its sampling byte, matching
 // jpegtran's own workspace sizing.
 type jpegSOFGeometry struct {
 	width, height int
-	components    int
 	mcuW, mcuH    int
 }
 
@@ -814,9 +828,7 @@ type jpegSOFGeometry struct {
 // width(2), component count(1), then id/sampling/quantiser triples.
 func jpegSOFInfo(data []byte) (jpegSOFGeometry, bool) {
 	for _, seg := range scanJPEGSegments(data) {
-		switch seg.marker {
-		case 0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF:
-		default:
+		if !isSOFMarker(seg.marker) {
 			continue
 		}
 		p := seg.payload
@@ -824,19 +836,19 @@ func jpegSOFInfo(data []byte) (jpegSOFGeometry, bool) {
 			return jpegSOFGeometry{}, false
 		}
 		info := jpegSOFGeometry{
-			height:     int(p[1])<<8 | int(p[2]),
-			width:      int(p[3])<<8 | int(p[4]),
-			components: int(p[5]),
-			mcuW:       8,
-			mcuH:       8,
+			height: int(p[1])<<8 | int(p[2]),
+			width:  int(p[3])<<8 | int(p[4]),
+			mcuW:   8,
+			mcuH:   8,
 		}
-		if info.width == 0 || info.height == 0 || info.components < 1 ||
-			len(p) < 6+3*info.components {
+		components := int(p[5])
+		if info.width == 0 || info.height == 0 || components < 1 ||
+			len(p) < 6+3*components {
 			return jpegSOFGeometry{}, false
 		}
-		if info.components >= 2 {
+		if components >= 2 {
 			hMax, vMax := 0, 0
-			for c := 0; c < info.components; c++ {
+			for c := 0; c < components; c++ {
 				s := p[7+3*c] // sampling byte: H<<4 | V
 				if int(s>>4) > hMax {
 					hMax = int(s >> 4)

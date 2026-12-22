@@ -318,52 +318,60 @@ func exifAppSegment(tiff []byte) []byte {
 	return rawSegment(markerAPP1, payload)
 }
 
-// exifOrientation reads the orientation tag (0x0112) from raw TIFF
-// bytes (the payload after "Exif\0\0", or a PNG eXIf chunk),
-// accepting both byte orders. Missing or malformed tags, and
-// values outside 1..8, are treated safely as 1.
-func exifOrientation(tiff []byte) int {
+// tiffOrientationTag locates the orientation tag (0x0112) in raw
+// TIFF bytes, accepting both byte orders. It returns the tag value,
+// the offset of its value field, and the byte order. ok is false
+// when the tag is absent or malformed (bad header, out-of-range IFD,
+// truncated entry, wrong type, or a count below 1) — the cases
+// callers treat as orientation 1. A lone SHORT value lives in the
+// first two bytes of the 4-byte value field, in file byte order.
+func tiffOrientationTag(tiff []byte) (value, valueOffset int, bo binary.ByteOrder, ok bool) {
 	if len(tiff) < 8 {
-		return 1
+		return 0, 0, nil, false
 	}
-	var bo binary.ByteOrder
 	switch string(tiff[:2]) {
 	case "II":
 		bo = binary.LittleEndian
 	case "MM":
 		bo = binary.BigEndian
 	default:
-		return 1
+		return 0, 0, nil, false
 	}
 	if bo.Uint16(tiff[2:4]) != 42 {
-		return 1
+		return 0, 0, bo, false
 	}
 	ifdOff := uint64(bo.Uint32(tiff[4:8]))
 	if ifdOff+2 > uint64(len(tiff)) {
-		return 1
+		return 0, 0, bo, false
 	}
 	count := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
 	for k := 0; k < count; k++ {
 		off := ifdOff + 2 + uint64(k)*12
 		if off+12 > uint64(len(tiff)) {
-			return 1
+			return 0, 0, bo, false
 		}
 		if bo.Uint16(tiff[off:off+2]) != 0x0112 {
 			continue
 		}
 		if bo.Uint16(tiff[off+2:off+4]) != 3 || // SHORT
 			bo.Uint32(tiff[off+4:off+8]) < 1 {
-			return 1
+			return 0, 0, bo, false
 		}
-		// A lone SHORT value lives in the first two bytes of the
-		// 4-byte value field, in file byte order.
-		v := int(bo.Uint16(tiff[off+8 : off+10]))
-		if v < 1 || v > 8 {
-			return 1
-		}
-		return v
+		return int(bo.Uint16(tiff[off+8 : off+10])), int(off + 8), bo, true
 	}
-	return 1
+	return 0, 0, bo, false
+}
+
+// exifOrientation reads the orientation tag (0x0112) from raw TIFF
+// bytes (the payload after "Exif\0\0", or a PNG eXIf chunk),
+// accepting both byte orders. Missing or malformed tags, and
+// values outside 1..8, are treated safely as 1.
+func exifOrientation(tiff []byte) int {
+	v, _, _, ok := tiffOrientationTag(tiff)
+	if !ok || v < 1 || v > 8 {
+		return 1
+	}
+	return v
 }
 
 // jpegExifOrientation returns the orientation from the first EXIF
@@ -380,49 +388,15 @@ func jpegExifOrientation(data []byte) int {
 // resetExifOrientation patches the orientation tag (0x0112) in raw
 // TIFF bytes to 1 in place when it holds a valid value in 2..8,
 // preserving every other byte. Absent or malformed tags (the cases
-// exifOrientation treats as 1) are left untouched. The bounds
-// checks mirror exifOrientation exactly, so the patcher never
-// writes out of range on crafted input.
+// exifOrientation treats as 1) are left untouched: the shared
+// tiffOrientationTag locator bounds-checks every read, so the
+// patcher never writes out of range on crafted input.
 func resetExifOrientation(tiff []byte) {
-	if len(tiff) < 8 {
+	v, valueOffset, bo, ok := tiffOrientationTag(tiff)
+	if !ok || v < 2 || v > 8 {
 		return
 	}
-	var bo binary.ByteOrder
-	switch string(tiff[:2]) {
-	case "II":
-		bo = binary.LittleEndian
-	case "MM":
-		bo = binary.BigEndian
-	default:
-		return
-	}
-	if bo.Uint16(tiff[2:4]) != 42 {
-		return
-	}
-	ifdOff := uint64(bo.Uint32(tiff[4:8]))
-	if ifdOff+2 > uint64(len(tiff)) {
-		return
-	}
-	count := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
-	for k := 0; k < count; k++ {
-		off := ifdOff + 2 + uint64(k)*12
-		if off+12 > uint64(len(tiff)) {
-			return
-		}
-		if bo.Uint16(tiff[off:off+2]) != 0x0112 {
-			continue
-		}
-		if bo.Uint16(tiff[off+2:off+4]) != 3 || // SHORT
-			bo.Uint32(tiff[off+4:off+8]) < 1 {
-			return
-		}
-		v := int(bo.Uint16(tiff[off+8 : off+10]))
-		if v < 2 || v > 8 {
-			return
-		}
-		bo.PutUint16(tiff[off+8:off+10], 1)
-		return
-	}
+	bo.PutUint16(tiff[valueOffset:valueOffset+2], 1)
 }
 
 // resetJpegExifOrientation resets the orientation tag of the first
