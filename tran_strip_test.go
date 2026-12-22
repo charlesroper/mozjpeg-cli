@@ -90,7 +90,7 @@ func TestTranPreservesAllSegmentsByDefault(t *testing.T) {
 		t.Fatal("output contains source APP0 payload; guest JFIF APP0 must replace it")
 	}
 	// Pinned against the embedded wasm (notes §2.2): guest JFIF APP0
-	// first, then copied segments in source order.
+	// first, then preserved segments in source order.
 	want := []struct {
 		marker byte
 		token  string

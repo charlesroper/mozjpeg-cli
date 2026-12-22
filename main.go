@@ -195,7 +195,9 @@ preserved unless --strip is given. When --rotate and --flip are
 combined, the image is rotated first and then flipped. --crop is in
 stored-image coordinates, applied before any rotation or flip
 regardless of flag order, and must be block-aligned: x, y, width
-and height must each align to the image's MCU block grid.
+and height must each align to the image's MCU block grid. Rotate
+or flip on dimensions that are not block-grid multiples can leave
+edge pixels not exactly rearranged.
 
 Input "-" reads from stdin; with no --output the JPEG is written to stdout.
 `

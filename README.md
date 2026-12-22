@@ -199,6 +199,8 @@ mozjpeg tran --rotate 90 --strip -o upright.jpg phone.jpg
   flags are in.
 - When `--rotate` and `--flip` are combined, the image is rotated
   first and then flipped.
+- Rotate or flip on dimensions that are not block-grid multiples
+  can leave edge pixels not exactly rearranged.
 - After a rotate or flip, a non-1 EXIF orientation tag is reset to 1
   (an orientation reset), preserving the rest of the EXIF, so viewers
   do not apply the stale tag a second time. Crop, progressive re-pack
@@ -233,9 +235,10 @@ per-sample data.
   TIFF and HEIC inputs are rejected. `mozjpeg` does not resize, search
   for a quality setting or process folders in batch. Cropping is
   available only as a block-aligned `tran` operation, not in encode mode.
-- CMYK and YCCK JPEG inputs (four components) are rejected. Pixel values
-  are never converted between colour spaces: `mozjpeg` preserves an ICC
-  profile verbatim and passes the pixels through unchanged.
+- CMYK and YCCK JPEG inputs (four components) are rejected in encode
+  mode (`tran` accepts them). Pixel values are never converted between
+  colour spaces: `mozjpeg` preserves an ICC profile verbatim and passes
+  the pixels through unchanged.
 - `mozjpeg` rejects inputs over 100 megapixels before it decodes them. It
   downconverts 16-bit PNGs to 8-bit and warns on stderr.
 - Encoding warns on stderr about PNG chunks with no JPEG equivalent, such as

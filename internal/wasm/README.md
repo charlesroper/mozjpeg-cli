@@ -54,18 +54,27 @@ For tests (`parseSOF` in the root `main_test.go`): baseline output uses start-of
 
 ## jpegtran switches used by the wrapper
 
-The wrapper (`tranArgs` in the root `main.go`) passes these switches
-to the `jpegtran` guest over stdin (no file arguments):
+The wrapper (`tranArgs`, plus the crop-first pass in `runTran`, in
+the root `main.go`) passes these switches to the `jpegtran` guest
+over stdin (no file arguments):
 
-| Wrapper flag | jpegtran switch |
-| --- | --- |
-| `--progressive` | `-progressive` |
-| (always; preserves metadata by default) | `-copy all` |
+| Wrapper flag | jpegtran switch | When |
+| --- | --- | --- |
+| (default) | `-copy all` | Every `tranArgs` invocation without `--strip`, and always on the crop-first pass |
+| `--strip` | `-copy none` | In `tranArgs`, including the second pass after a crop-first pass |
+| `--progressive` | `-progressive` | Only when `--progressive` is given; never on the crop-first pass |
+| `--crop WxH+X+Y` | `-crop WxH+X+Y` | The stored rectangle: in the single pass when there is no rotate/flip, or on the crop-first pass when combined with a geometric transform |
+| `--rotate 90\|180\|270` | `-rotate N` | The single net geometric switch, when there is no `--flip` |
+| `--flip horizontal\|vertical` | `-flip horizontal\|vertical` | The single net geometric switch, when there is no `--rotate` |
+| `--rotate` combined with `--flip` | `-transpose`, `-transverse`, or `-flip <axis>` | The single net geometric switch for rotate-then-flip (see `netTransformArgs`) |
 
 `-copy all` is passed explicitly because the guest's own default
 (`-copy comments`) would silently drop EXIF/ICC/IPTC and other APP
-segments. No `-perfect`, `-trim`, `-revert`, or `-` file argument is
-ever passed.
+segments. A crop combined with a rotate or flip runs two passes:
+the first passes only `-copy all -crop <stored rectangle>`, and
+the second passes the user's `-copy`, `-progressive`, and net
+geometric switches. No `-perfect`, `-trim`, `-revert`, or `-` file
+argument is ever passed.
 
 ## Provenance
 

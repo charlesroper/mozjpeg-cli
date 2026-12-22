@@ -16,7 +16,7 @@ import (
 // bytes:
 //
 //	go test -run TestGolden -update .
-var updateGolden = flag.Bool("update", false, "update testdata/golden-32x32-q85.sha256 (intentional encoder output changes only)")
+var updateGolden = flag.Bool("update", false, "update testdata/golden-32x32-q85.sha256 and testdata/golden-tran-progressive.sha256 (intentional output changes only)")
 
 // TestGolden32x32Q85 locks encoder output determinism: a fixed
 // 32x32 fixture encoded at quality 85 (defaults otherwise) must
