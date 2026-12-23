@@ -5,6 +5,7 @@ name: Wasm module
 # committed module (ADR 0002).
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "internal/wasm/**"

@@ -92,11 +92,11 @@ cmd/mozjpeg/main.go        flag parsing and process exit
 internal/cli/              usage, validation, output naming
 internal/encode/           decode, PPM staging, wasm invocation
 internal/jpegmeta/         APP segment copy, orientation, ICC handling
-internal/wasm/             embedded cjpeg.wasm and wazero runner
+internal/wasm/             embedded wasm modules and wazero runner
 testdata/                  small image fixtures
 ```
 
-**Layout in effect:** tickets #4 and #5 keep the CLI in the root `main.go` (package main) instead of the split above; #6's decode pipeline and #7's metadata module (`metadata.go`) follow the same root layout. This deviation is owned by #5. Extracting `cmd/mozjpeg` plus `internal/cli` is deferred to a future ticket (the original trigger — decode and metadata modules landing — has passed, but extraction remains out of scope for those tickets).
+**Layout in effect:** tickets #4 and #5 keep the CLI in the root `main.go` (package main) instead of the split above. #6's decode pipeline, #7's metadata module (`metadata.go`) and #10's `tran` code (`main.go` and `metadata.go`) follow the same root layout and `Run` seam. This deviation is owned by #5 for the root layout and by #10 for `tran`. Extracting `cmd/mozjpeg` plus `internal/cli` is deferred to a future ticket (the original trigger — decode and metadata modules landing — has passed, but extraction remains out of scope for those tickets).
 
 ### Data flow
 
@@ -108,6 +108,21 @@ testdata/                  small image fixtures
 6. Verify that the output starts with a JPEG SOI marker and ends with EOI.
 7. Copy permitted metadata segments from the source to the output (unless `--strip` is set).
 8. Write the result to stdout or to the destination via a temporary file created in the destination directory, `chmod` to `0644`, and rename (handling Windows overwrite-on-rename when `--force` is set).
+
+### Tran data flow
+
+`tran` transforms JPEG bytes losslessly through `jpegtran.wasm` without decoding them in Go (implemented by `runTran` in root `main.go`):
+
+1. Validate `tran` flags and refuse binary stdout on a TTY (exit 1).
+2. Read input bytes and reject non-JPEG content by its SOI marker (exit 2).
+3. For `--crop`, enforce the 100 MP pixel cap (exit 2) and strict block-aligned geometry (exit 1).
+4. Refuse an existing output or the input path without `--force` (exit 2).
+5. Run `jpegtran.wasm` over WASI stdin with `-copy all` or `-copy none` and the operation switches (see `tranArgs` in root `main.go`).
+6. For `--crop` with rotate or flip, run a crop-only pass before the transform pass.
+7. After rotate or flip without `--strip`, set any non-1 EXIF orientation tag to 1 (`resetJpegExifOrientation` in `metadata.go`).
+8. Write to stdout or with `writeFileAtomic`, reusing encode's output-safety helpers.
+
+Net geometric switches apply rotate first, then flip (`netTransformArgs` in root `main.go`). Preserved segments and JFIF framing are emitted by the guest, never spliced in by the host.
 
 ### In-memory WASI I/O (ADR 0003)
 

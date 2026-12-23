@@ -70,11 +70,27 @@ over stdin (no file arguments):
 
 `-copy all` is passed explicitly because the guest's own default
 (`-copy comments`) would silently drop EXIF/ICC/IPTC and other APP
-segments. A crop combined with a rotate or flip runs two passes:
-the first passes only `-copy all -crop <stored rectangle>`, and
-the second passes the user's `-copy`, `-progressive`, and net
-geometric switches. No `-perfect`, `-trim`, `-revert`, or `-` file
-argument is ever passed.
+segments. A crop combined with a rotate or flip runs two guest
+passes: the first passes only `-copy all -crop <stored rectangle>`,
+and the second passes the user's `-copy`, `-progressive`, and net
+geometric switches. Two passes are required because the guest reads
+`-crop` in destination coordinates when a geometric transform is
+present, so one pass would crop the wrong rectangle. No `-perfect`,
+`-trim`, `-revert`, or `-` file argument is ever passed.
+
+Other guest behaviour verified on this module:
+
+- Crop, flip, rotate, transpose and transverse default to progressive
+  output even without `-progressive`. There is no `-baseline` switch,
+  and `-revert` also rewrites progressive inputs to baseline.
+- `-perfect` checks whether a geometric transform is perfect on the
+  image size, not whether a crop is aligned. Crop alignment is
+  checked by the host in root `main.go`.
+- With `-copy none` the guest still writes framing: canonical JFIF
+  APP0 (when the source had one) and Adobe APP14 on CMYK.
+- A developer machine's `/usr/bin/jpegtran` may be libjpeg-turbo
+  rather than MozJPEG, with baseline transform defaults. Check guest
+  behaviour through the Go runner tests above, never a host binary.
 
 ## Provenance
 
@@ -101,7 +117,8 @@ The x86_64 pins match picrunch's; the arm64 pins are the wasi-sdk GitHub
 release asset digest and cmake.org's `cmake-3.31.9-SHA-256.txt` entry.
 Both host builds produce the same `cjpeg.wasm` hash above.
 `jpegtran.wasm` is built by the same recipe with the
-`jpegtran-static` target; CI (x86_64) verifies its hash the same way.
+`jpegtran-static` target; `.github/workflows/wasm.yml` rebuilds it on
+x86_64 and checks its hash the same way.
 
 Build settings:
 
