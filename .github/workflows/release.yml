@@ -33,11 +33,13 @@ jobs:
           version="$GITHUB_REF_NAME"
           mozjpeg_version=$(grep -oP 'const mozJPEGVersion = "\K[^"]+' main.go)
           wasm_sha256=$(sha256sum internal/wasm/cjpeg.wasm | awk '{print $1}')
+          jpegtran_wasm_sha256=$(sha256sum internal/wasm/jpegtran.wasm | awk '{print $1}')
           wazero_version=$(go list -m -f '{{.Version}}' github.com/tetratelabs/wazero)
           {
             echo "version=$version"
             echo "mozjpeg_version=$mozjpeg_version"
             echo "wasm_sha256=$wasm_sha256"
+            echo "jpegtran_wasm_sha256=$jpegtran_wasm_sha256"
             echo "wazero_version=$wazero_version"
           } >> "$GITHUB_OUTPUT"
       - name: Vet and test
@@ -78,19 +80,21 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           MOZJPEG_VERSION: ${{ steps.meta.outputs.mozjpeg_version }}
           WASM_SHA256: ${{ steps.meta.outputs.wasm_sha256 }}
+          JPEGTRAN_WASM_SHA256: ${{ steps.meta.outputs.jpegtran_wasm_sha256 }}
           WAZERO_VERSION: ${{ steps.meta.outputs.wazero_version }}
         run: |
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           ## mozjpeg ${VERSION}
 
-          A portable MozJPEG encoder in a single Go executable. This is an
-          unofficial project, not affiliated with Mozilla or the upstream
-          MozJPEG project.
+          A portable MozJPEG encoder and lossless JPEG transformer in a single
+          Go executable. This is an unofficial project, not affiliated with
+          Mozilla or the upstream MozJPEG project.
 
           ### Provenance
 
           - MozJPEG version: ${MOZJPEG_VERSION}
           - Embedded cjpeg.wasm SHA-256: ${WASM_SHA256}
+          - Embedded jpegtran.wasm SHA-256: ${JPEGTRAN_WASM_SHA256}
           - wazero version: ${WAZERO_VERSION}
 
           ### Install
