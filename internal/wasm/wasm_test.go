@@ -79,8 +79,10 @@ func TestEncodeFailureReportsExitCodeAndStderr(t *testing.T) {
 }
 
 func TestRunnerRejectsCorruptModule(t *testing.T) {
-	if _, err := NewRunner([]byte("not a wasm module")); err == nil {
-		t.Fatal("NewRunner(corrupt bytes) succeeded, want error")
+	for _, prog := range []string{"cjpeg", "jpegtran"} {
+		if _, err := NewRunner([]byte("not a wasm module"), prog); err == nil {
+			t.Fatalf("NewRunner(corrupt bytes, %q) succeeded, want error", prog)
+		}
 	}
 }
 
@@ -91,7 +93,7 @@ func TestRunnerAcceptsInjectedModuleBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := NewRunner(module)
+	r, err := NewRunner(module, "cjpeg")
 	if err != nil {
 		t.Fatalf("NewRunner(ModuleBytes()): %v", err)
 	}
@@ -99,6 +101,66 @@ func TestRunnerAcceptsInjectedModuleBytes(t *testing.T) {
 	out, err := r.Encode(onlyReader{bytes.NewReader(ppmP6(2, 2))}, "-quality", "85")
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
+	}
+	if len(out) < 2 || out[0] != 0xFF || out[1] != 0xD8 {
+		t.Fatalf("output does not start with JPEG SOI")
+	}
+}
+
+func TestTransformJPEGOverNonSeekableStdin(t *testing.T) {
+	src, err := Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85", "-baseline")
+	if err != nil {
+		t.Fatalf("Encode fixture: %v", err)
+	}
+	out, err := Transform(onlyReader{bytes.NewReader(src)}, "-copy", "all", "-progressive")
+	if err != nil {
+		t.Fatalf("Transform: %v", err)
+	}
+	if len(out) < 4 || out[0] != 0xFF || out[1] != 0xD8 {
+		t.Fatalf("output does not start with JPEG SOI: % x", out[:min(4, len(out))])
+	}
+	if out[len(out)-2] != 0xFF || out[len(out)-1] != 0xD9 {
+		t.Fatalf("output does not end with JPEG EOI: % x", out[len(out)-2:])
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("DecodeConfig: %v", err)
+	}
+	if cfg.Width != 4 || cfg.Height != 2 {
+		t.Fatalf("dimensions = %dx%d, want 4x2", cfg.Width, cfg.Height)
+	}
+}
+
+func TestTransformFailureReportsExitCodeAndStderr(t *testing.T) {
+	_, err := Transform(onlyReader{bytes.NewReader([]byte("hello world not jpeg"))}, "-copy", "all", "-progressive")
+	if err == nil {
+		t.Fatal("Transform(non-JPEG) succeeded, want error")
+	}
+	if !strings.Contains(err.Error(), "jpegtran exited with exit code 1") {
+		t.Fatalf("error %q does not contain guest prog name and exit code", err)
+	}
+	if !strings.Contains(err.Error(), "Not a JPEG file") {
+		t.Fatalf("error %q does not contain captured stderr", err)
+	}
+}
+
+func TestRunnerAcceptsInjectedJpegtranModuleBytes(t *testing.T) {
+	module, err := os.ReadFile("jpegtran.wasm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewRunner(module, "jpegtran")
+	if err != nil {
+		t.Fatalf("NewRunner(jpegtran module): %v", err)
+	}
+	defer r.Close()
+	src, err := Encode(onlyReader{bytes.NewReader(ppmP6(2, 2))}, "-quality", "85", "-baseline")
+	if err != nil {
+		t.Fatalf("Encode fixture: %v", err)
+	}
+	out, err := r.Transform(onlyReader{bytes.NewReader(src)}, "-copy", "all", "-progressive")
+	if err != nil {
+		t.Fatalf("Transform: %v", err)
 	}
 	if len(out) < 2 || out[0] != 0xFF || out[1] != 0xD8 {
 		t.Fatalf("output does not start with JPEG SOI")

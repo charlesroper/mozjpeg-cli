@@ -40,6 +40,9 @@ Encode a PNG, JPEG, or binary PPM (P6) or PGM (P5) image to JPEG using MozJPEG.
 Transparent pixels are flattened onto --background.
 
 Input "-" reads from stdin; with no --output the JPEG is written to stdout.
+
+Subcommands:
+  tran    losslessly transform a JPEG (see "mozjpeg tran --help")
 `
 
 // version is the tool version, set by release builds via
@@ -165,8 +168,9 @@ func versionText() string {
 		}
 	}
 	sum := sha256.Sum256(wasm.ModuleBytes())
-	return fmt.Sprintf("mozjpeg %s\nMozJPEG version %s\nwazero version %s\ncjpeg.wasm sha256 %s\nGo %s\nOS/arch %s/%s\n",
-		v, mozJPEGVersion, wazeroVersion, hex.EncodeToString(sum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	tranSum := sha256.Sum256(wasm.JpegtranModuleBytes())
+	return fmt.Sprintf("mozjpeg %s\nMozJPEG version %s\nwazero version %s\ncjpeg.wasm sha256 %s\njpegtran.wasm sha256 %s\nGo %s\nOS/arch %s/%s\n",
+		v, mozJPEGVersion, wazeroVersion, hex.EncodeToString(sum[:]), hex.EncodeToString(tranSum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
 // cjpegArgs translates validated options to cjpeg switches.
@@ -183,9 +187,375 @@ func cjpegArgs(o options) []string {
 	return append(args, "-sample", sampleFactors[o.sample])
 }
 
+const tranUsageText = `Usage: mozjpeg tran [flags] <input>
+
+Losslessly transform a JPEG's stored pixels: re-pack as progressive,
+rotate, flip, crop, or strip metadata. Metadata is
+preserved unless --strip is given. When --rotate and --flip are
+combined, the image is rotated first and then flipped. --crop is in
+stored-image coordinates, applied before any rotation or flip
+regardless of flag order, and must be block-aligned: x, y, width
+and height must each align to the image's MCU block grid. Rotate
+or flip on dimensions that are not block-grid multiples can leave
+edge pixels not exactly rearranged.
+
+Input "-" reads from stdin; with no --output the JPEG is written to stdout.
+`
+
+type tranOptions struct {
+	progressive bool
+	rotate      int
+	flip        string
+	crop        cropRect
+	cropSet     bool
+	strip       bool
+	output      string
+	force       bool
+	help        bool
+	input       string
+}
+
+// hasGeometric reports whether a rotate or flip was requested.
+func (o tranOptions) hasGeometric() bool {
+	return o.rotate != 0 || o.flip != ""
+}
+
+// cropRect is a --crop rectangle: width x height + x + y, in
+// stored-image coordinates.
+type cropRect struct {
+	w, h, x, y int
+}
+
+func (r cropRect) String() string {
+	return fmt.Sprintf("%dx%d+%d+%d", r.w, r.h, r.x, r.y)
+}
+
+// parseTranFlags parses tran args and validates them (see
+// parseFlags for encode mode). A bare tran with no operation is a
+// usage error, as is a wrong number of positional inputs.
+func parseTranFlags(args []string) (tranOptions, *pflag.FlagSet, error) {
+	fs := pflag.NewFlagSet("mozjpeg tran", pflag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.SortFlags = false
+	progressive := fs.Bool("progressive", false, "re-pack as a progressive JPEG (decoded pixels unchanged)")
+	rotate := fs.Int("rotate", 0, "rotate stored pixels clockwise by 90, 180 or 270 degrees")
+	flip := fs.String("flip", "", "flip stored pixels: horizontal mirrors left-right (each row reversed), vertical mirrors top-bottom (each column reversed)")
+	cropFlag := fs.String("crop", "", "crop stored pixels first (stored-image coordinates, before --rotate/--flip) to a block-aligned rectangle WxH+X+Y; x, y, width and height must each align to the MCU block grid")
+	strip := fs.Bool("strip", false, "drop all metadata instead of preserving it")
+	output := fs.StringP("output", "o", "", "output JPEG path ('-' for stdout); default: input name with .tran.jpg extension, or stdout for '-' input")
+	force := fs.Bool("force", false, "overwrite an existing output file")
+	help := fs.BoolP("help", "h", false, "show help")
+	fs.Usage = func() {}
+
+	if err := fs.Parse(args); err != nil {
+		return tranOptions{}, fs, err
+	}
+	opts := tranOptions{
+		progressive: *progressive,
+		rotate:      *rotate,
+		flip:        *flip,
+		strip:       *strip,
+		output:      *output,
+		force:       *force,
+		help:        *help,
+	}
+	if fs.Changed("output") && *output == "" {
+		return opts, fs, fmt.Errorf("--output must not be empty")
+	}
+	if fs.Changed("rotate") && *rotate != 90 && *rotate != 180 && *rotate != 270 {
+		return opts, fs, fmt.Errorf("--rotate must be 90, 180 or 270, got %d", *rotate)
+	}
+	if fs.Changed("flip") && *flip != "horizontal" && *flip != "vertical" {
+		return opts, fs, fmt.Errorf("invalid --flip %q (want horizontal or vertical)", *flip)
+	}
+	if fs.Changed("crop") {
+		rect, err := parseCrop(*cropFlag)
+		if err != nil {
+			return opts, fs, err
+		}
+		opts.crop, opts.cropSet = rect, true
+	}
+	if opts.help {
+		return opts, fs, nil
+	}
+	if !opts.progressive && !opts.hasGeometric() && !opts.cropSet && !opts.strip {
+		return opts, fs, fmt.Errorf("no operation specified (want --progressive, --rotate, --flip, --crop or --strip)")
+	}
+	if fs.NArg() != 1 {
+		return opts, fs, fmt.Errorf("expected exactly one input file")
+	}
+	opts.input = fs.Arg(0)
+	return opts, fs, nil
+}
+
+// parseCrop parses the strict --crop grammar WxH+X+Y: all four
+// unsigned decimal fields required, lowercase x, '+' offsets only.
+// Unlike jpegtran's lenient grammar, omitted, negative or uppercase
+// forms are rejected, as are overflowing values. Zero width/height
+// are rejected here so the value fails before --help (see
+// validateCropRect's duplicate check, kept as a guard).
+func parseCrop(s string) (cropRect, error) {
+	const maxField = 1<<31 - 1
+	var rect cropRect
+	i := 0
+	field := func(dst *int) bool {
+		if i >= len(s) || s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		val := int64(0)
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			val = val*10 + int64(s[i]-'0')
+			if val > maxField {
+				return false
+			}
+			i++
+		}
+		*dst = int(val)
+		return true
+	}
+	expect := func(c byte) bool {
+		if i >= len(s) || s[i] != c {
+			return false
+		}
+		i++
+		return true
+	}
+	if !field(&rect.w) || !expect('x') || !field(&rect.h) ||
+		!expect('+') || !field(&rect.x) || !expect('+') || !field(&rect.y) ||
+		i != len(s) {
+		return cropRect{}, fmt.Errorf("invalid --crop %q (want WxH+X+Y, e.g. 16x16+8+8)", s)
+	}
+	if rect.w == 0 || rect.h == 0 {
+		return cropRect{}, fmt.Errorf("invalid --crop %s: width and height must be positive", rect)
+	}
+	return rect, nil
+}
+
+// validateCropRect checks a parsed crop against the input's SOF:
+// positive size, inside the image, and strictly block-aligned —
+// x, y, w and h each a multiple of the MCU grid. Edge-terminating
+// partial rectangles are rejected: perfect crop means aligned.
+func validateCropRect(r cropRect, info jpegSOFGeometry) error {
+	if r.w <= 0 || r.h <= 0 {
+		return fmt.Errorf("invalid --crop %s: width and height must be positive", r)
+	}
+	if int64(r.x)+int64(r.w) > int64(info.width) || int64(r.y)+int64(r.h) > int64(info.height) {
+		return fmt.Errorf("invalid --crop %s: rectangle exceeds image bounds %dx%d", r, info.width, info.height)
+	}
+	if r.x%info.mcuW != 0 || r.y%info.mcuH != 0 || r.w%info.mcuW != 0 || r.h%info.mcuH != 0 {
+		return fmt.Errorf("invalid --crop %s: rectangle is not block-aligned to the %dx%d MCU grid (x, y, width and height must each be a multiple of the MCU size)", r, info.mcuW, info.mcuH)
+	}
+	return nil
+}
+
+// tranArgs translates validated options to jpegtran switches. jpegtran's
+// default is -copy comments, which would silently drop metadata, so
+// -copy all is passed explicitly unless --strip selects -copy none.
+// Strip never bakes EXIF orientation into the pixels. A crop set on
+// the options is passed in the same invocation (single-pass path);
+// callers combining crop with a geometric transform clear it and run
+// a separate crop-first pass instead (see runTran).
+func tranArgs(o tranOptions) []string {
+	copyMode := "all"
+	if o.strip {
+		copyMode = "none"
+	}
+	args := []string{"-copy", copyMode}
+	if o.progressive {
+		args = append(args, "-progressive")
+	}
+	if o.cropSet {
+		args = append(args, "-crop", o.crop.String())
+	}
+	return append(args, netTransformArgs(o.rotate, o.flip)...)
+}
+
+// netTransformArgs composes --rotate/--flip into the single geometric
+// switch jpegtran executes. Composition is rotate first, then flip;
+// never pass -perfect or -trim (they would reject or alter transforms
+// on non-MCU-multiple dimensions).
+func netTransformArgs(rotate int, flip string) []string {
+	if flip != "" && rotate != 0 {
+		switch flip {
+		case "horizontal":
+			switch rotate {
+			case 90:
+				return []string{"-transpose"}
+			case 180:
+				return []string{"-flip", "vertical"}
+			case 270:
+				return []string{"-transverse"}
+			}
+		case "vertical":
+			switch rotate {
+			case 90:
+				return []string{"-transverse"}
+			case 180:
+				return []string{"-flip", "horizontal"}
+			case 270:
+				return []string{"-transpose"}
+			}
+		}
+	}
+	if rotate != 0 {
+		return []string{"-rotate", strconv.Itoa(rotate)}
+	}
+	if flip != "" {
+		return []string{"-flip", flip}
+	}
+	return nil
+}
+
+func defaultTranOutput(input string) string {
+	return strings.TrimSuffix(input, filepath.Ext(input)) + ".tran.jpg"
+}
+
+// runTran is tran mode: JPEG-only by content (SOI sniff), the same
+// output-safety contract as encode mode, jpegtran over WASI stdin.
+// Order: parse, TTY refusal, read input, sniff, pixel cap, crop
+// validation, output checks, guest, write. Crop combined with a
+// geometric transform runs two guest passes (see below); every other
+// combination is one pass. Exit codes mirror encode mode.
+func runTran(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) int {
+	opts, fs, err := parseTranFlags(args)
+	usage := func(w io.Writer) {
+		fmt.Fprint(w, tranUsageText)
+		var b bytes.Buffer
+		fs.SetOutput(&b)
+		fs.PrintDefaults()
+		fs.SetOutput(io.Discard)
+		fmt.Fprint(w, b.String())
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "mozjpeg tran: %v\n", err)
+		usage(stderr)
+		return 1
+	}
+	if opts.help {
+		usage(stdout)
+		return 0
+	}
+
+	input := opts.input
+	toStdout := opts.output == "-" || (opts.output == "" && input == "-")
+	if toStdout && isTTY {
+		fmt.Fprintln(stderr, "mozjpeg tran: refusing to write binary JPEG to a terminal; use -o <file> or redirect stdout")
+		usage(stderr)
+		return 1
+	}
+
+	var data []byte
+	if input == "-" {
+		data, err = io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: read stdin: %v\n", err)
+			return 2
+		}
+	} else {
+		data, err = os.ReadFile(input)
+		if err != nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: read %s: %v\n", input, err)
+			return 2
+		}
+	}
+	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+		fmt.Fprintln(stderr, "mozjpeg tran: unsupported input format (supported format: JPEG)")
+		return 2
+	}
+
+	// Pixel-cap and crop validation need the input's dimensions
+	// (and, for crop, its sampling grid), so they run after the SOI
+	// sniff but before any output check or guest invocation: an
+	// over-cap input (exit 2) or a misaligned crop (exit 1) must
+	// never create or modify an output file. The cap is checked
+	// before crop validation. Without a parseable SOF there is
+	// nothing to check against, so host validation is skipped and
+	// the guest reports the invalid input (exit 2, guest stderr).
+	if info, ok := jpegSOFInfo(data); ok {
+		if int64(info.width)*int64(info.height) > maxPixels {
+			fmt.Fprintf(stderr, "mozjpeg tran: JPEG image %dx%d exceeds the 100 megapixel limit\n", info.width, info.height)
+			return 2
+		}
+		if opts.cropSet {
+			if err := validateCropRect(opts.crop, info); err != nil {
+				fmt.Fprintf(stderr, "mozjpeg tran: %v\n", err)
+				usage(stderr)
+				return 1
+			}
+		}
+	}
+
+	outPath := opts.output
+	if outPath == "" && !toStdout {
+		outPath = defaultTranOutput(input)
+	}
+	if !toStdout && !opts.force {
+		if input != "-" && samePath(input, outPath) {
+			fmt.Fprintf(stderr, "mozjpeg tran: refusing to overwrite input file %s (use --force or a different --output)\n", outPath)
+			return 2
+		}
+		if _, err := os.Lstat(outPath); err == nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: refusing to overwrite existing file %s (use --force or a different --output)\n", outPath)
+			return 2
+		}
+	}
+
+	// Crop combined with a geometric transform takes two guest
+	// passes. jpegtran interprets -crop in destination coordinates
+	// when a transform is present in the same invocation, but our
+	// contract is stored coordinates, crop first — so pass 1 crops
+	// alone with the stored rectangle (never -perfect/-trim, which
+	// do not validate crop alignment), and pass 2 applies the net
+	// transform with the user's -progressive/-copy selection. Crop
+	// without a geometric transform is a single pass with the
+	// stored rectangle and the user's flags.
+	var jpegData []byte
+	if opts.cropSet && opts.hasGeometric() {
+		cropped, passErr := wasm.Transform(bytes.NewReader(data), "-copy", "all", "-crop", opts.crop.String())
+		if passErr != nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: transform: %v\n", passErr)
+			return 2
+		}
+		secondPass := opts
+		secondPass.cropSet = false
+		jpegData, err = wasm.Transform(bytes.NewReader(cropped), tranArgs(secondPass)...)
+	} else {
+		jpegData, err = wasm.Transform(bytes.NewReader(data), tranArgs(opts)...)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "mozjpeg tran: transform: %v\n", err)
+		return 2
+	}
+
+	// A rotate/flip changes how stored pixels map to the display,
+	// so a stale non-1 orientation would make viewers apply it a
+	// second time: patch it to 1 in place. Strip runs never reset
+	// (the tag is already gone with all other metadata); absent or
+	// malformed orientation is treated as 1 and left untouched.
+	if opts.hasGeometric() && !opts.strip {
+		resetJpegExifOrientation(jpegData)
+	}
+
+	if toStdout {
+		if _, err := stdout.Write(jpegData); err != nil {
+			fmt.Fprintf(stderr, "mozjpeg tran: write stdout: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+	if err := writeFileAtomic(outPath, jpegData, opts.force); err != nil {
+		fmt.Fprintf(stderr, "mozjpeg tran: write %s: %v\n", outPath, err)
+		return 2
+	}
+	return 0
+}
+
 // Run is the testable CLI entrypoint. Exit codes: 0 success,
 // 1 usage error, 2 I/O, validation or encode error.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) int {
+	if len(args) > 0 && args[0] == "tran" {
+		return runTran(args[1:], stdin, stdout, stderr, isTTY)
+	}
 	opts, fs, err := parseFlags(args)
 	usage := func(w io.Writer) {
 		fmt.Fprint(w, usageText)
@@ -396,6 +766,17 @@ func pngBitDepth(data []byte) int {
 	return int(data[24])
 }
 
+// isSOFMarker reports whether marker is a start-of-frame marker.
+// DHT (0xC4), JPG (0xC8) and DAC (0xCC) sit inside the 0xC0-0xCF
+// range but are not start-of-frame markers.
+func isSOFMarker(marker byte) bool {
+	switch marker {
+	case 0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF:
+		return true
+	}
+	return false
+}
+
 // jpegSOFComponents returns the component count of the first JPEG
 // start-of-frame segment, or 0 if none is found. Four components
 // means a CMYK (or YCCK) JPEG, which we reject before decoding.
@@ -423,13 +804,69 @@ func jpegSOFComponents(data []byte) int {
 		if segLen < 2 {
 			return 0
 		}
-		switch marker {
-		case 0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF:
+		if isSOFMarker(marker) {
 			return int(data[i+9])
 		}
 		i += 2 + segLen
 	}
 	return 0
+}
+
+// jpegSOFGeometry is the first start-of-frame segment's geometry: image
+// dimensions and MCU grid size in pixels. The grid
+// is Hmax*8 by Vmax*8 over the per-component sampling factors for
+// two or more components; a single-component (grayscale) image
+// always uses an 8x8 grid regardless of its sampling byte, matching
+// jpegtran's own workspace sizing.
+type jpegSOFGeometry struct {
+	width, height int
+	mcuW, mcuH    int
+}
+
+// jpegSOFInfo parses the first SOF segment of data (see
+// jpegSOFGeometry), returning false when none is parseable: no SOF
+// segment, a truncated payload, zero dimensions/component count, or
+// a zero sampling factor. Payload layout: precision(1), height(2),
+// width(2), component count(1), then id/sampling/quantiser triples.
+func jpegSOFInfo(data []byte) (jpegSOFGeometry, bool) {
+	for _, seg := range scanJPEGSegments(data) {
+		if !isSOFMarker(seg.marker) {
+			continue
+		}
+		p := seg.payload
+		if len(p) < 6 {
+			return jpegSOFGeometry{}, false
+		}
+		info := jpegSOFGeometry{
+			height: int(p[1])<<8 | int(p[2]),
+			width:  int(p[3])<<8 | int(p[4]),
+			mcuW:   8,
+			mcuH:   8,
+		}
+		components := int(p[5])
+		if info.width == 0 || info.height == 0 || components < 1 ||
+			len(p) < 6+3*components {
+			return jpegSOFGeometry{}, false
+		}
+		if components >= 2 {
+			hMax, vMax := 0, 0
+			for c := 0; c < components; c++ {
+				s := p[7+3*c] // sampling byte: H<<4 | V
+				if int(s>>4) > hMax {
+					hMax = int(s >> 4)
+				}
+				if int(s&0x0F) > vMax {
+					vMax = int(s & 0x0F)
+				}
+			}
+			if hMax == 0 || vMax == 0 {
+				return jpegSOFGeometry{}, false
+			}
+			info.mcuW, info.mcuH = hMax*8, vMax*8
+		}
+		return info, true
+	}
+	return jpegSOFGeometry{}, false
 }
 
 // flattenToPNM serialises img as binary PPM, compositing alpha onto
