@@ -21,9 +21,10 @@ Smaller, sharper JPEGs with Mozilla's MozJPEG – in one standalone executable f
 
 [MozJPEG](https://github.com/mozilla/mozjpeg) is Mozilla's JPEG encoder. It produces smaller web JPEGs than standard JPEG encoders at the same visual quality, but installing it normally means compiling C code or tracking down platform-specific libraries.
 
-`mozjpeg-cli` ships MozJPEG's `cjpeg` encoder and `jpegtran` lossless transformer inside one self-contained Go executable. Download the binary for your system and run it – no C compiler, shared library or external runtime is required.
+`mozjpeg-cli` ships MozJPEG's `cjpeg` encoder and `jpegtran` lossless transformer inside one self-contained Go executable. Download the binary for your system and run it – no C compiler, shared library or external runtime is required. This is an unofficial project and is not affiliated with Mozilla or upstream MozJPEG.
 
-> This is an unofficial project and is not affiliated with Mozilla or upstream MozJPEG.
+> [!TIP]
+> **Need more than a single-file JPEG tool?** For a full-featured image optimiser that handles whole folders, multiple formats (PNG, JPEG, GIF, ICO and SVG) and modern WebP and AVIF variants, use [picrunch](https://github.com/charlesroper/picrunch).
 
 ## What `mozjpeg` does
 
@@ -297,7 +298,7 @@ Overall wall-time geomean dropped `62.9%` on `amd64` and `66.4%` on `arm64` comp
 ## What `mozjpeg` does not do
 
 - **No other image formats:** WebP, AVIF, BMP, TIFF and HEIC inputs are rejected.
-- **No batch directories, resizing or quality search:** `mozjpeg` processes one image per invocation. For multi-format folders or perceptual quality search, see [picrunch](https://github.com/charlesroper/picrunch).
+- **No batch directories, resizing or quality search:** `mozjpeg` processes one image per invocation. For whole folders, more image formats or WebP and AVIF variants, use [picrunch](https://github.com/charlesroper/picrunch).
 - **No CMYK encoding or colour-space conversion:** CMYK JPEGs work in `tran` mode only.
 - **No inputs above 100 megapixels:** enforced before decode to cap memory use.
 - **No code signing yet:** release binaries are checksummed but not signed or notarised.
