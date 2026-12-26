@@ -1,87 +1,116 @@
+<div align="center">
+
 # mozjpeg-cli
 
-`mozjpeg` encodes PNG, JPEG and binary PPM/PGM images to JPEG with
-MozJPEG, and losslessly transforms existing JPEGs with its `tran`
-subcommand. The MozJPEG encoder runs as WebAssembly inside the Go
-process, so one executable works on Linux, macOS and Windows without
-`cgo` or a separate runtime. Release archives are published for five
-platforms: Linux amd64 and arm64, macOS amd64 and arm64, and Windows
-amd64.
+Smaller, sharper JPEGs with Mozilla's MozJPEG – in one standalone executable for Linux, macOS and Windows.
 
-This is an unofficial project. It is not affiliated with Mozilla or the
-upstream MozJPEG project.
+[Quick start](#quick-start) &middot;
+[Install](#install) &middot;
+[Encode images](#encode-images) &middot;
+[Lossless transforms](#lossless-transforms-tran) &middot;
+[Performance](#performance) &middot;
+[Licence](#licence)
 
-## Why this exists
+[![CI status](https://img.shields.io/github/actions/workflow/status/charlesroper/mozjpeg-cli/go.yml?branch=main)](https://github.com/charlesroper/mozjpeg-cli/actions/workflows/go.yml)
+[![Latest release](https://img.shields.io/github/v/release/charlesroper/mozjpeg-cli)](https://github.com/charlesroper/mozjpeg-cli/releases/latest)
+[![MIT licensed](https://img.shields.io/github/license/charlesroper/mozjpeg-cli)](LICENSE)
 
-Native MozJPEG is a C program. Normal use means installing a native binary
-or shared library that matches your operating system and CPU. That download
-may not exist for your platform. Each machine then needs its own install
-and updates.
+</div>
 
-This tool removes that step. The MozJPEG `cjpeg` encoder is compiled to
-WebAssembly. The Go program embeds that module and runs it inside its own
-process. You download one executable for your platform.
+---
 
-You need no native library and no runtime install. A `go install` build
-needs no `cgo`. The same encoder bytes run everywhere, so output is
-identical on every platform (see Performance).
+[MozJPEG](https://github.com/mozilla/mozjpeg) is Mozilla's JPEG encoder. It produces smaller web JPEGs than standard JPEG encoders at the same visual quality, but installing it normally means compiling C code or tracking down platform-specific libraries.
 
-The trade-off is speed. Encoding through WebAssembly took under twice as
-long as native `cjpeg` (`WITH_SIMD=OFF`) in the 24 MP tests (1.72x–1.92x),
-and lossless `tran` transforms took 1.41x–1.49x. Use this tool when one
-download matters more than encode speed. Use a native MozJPEG build when
-maximum throughput matters, for example for large numbers of images.
+`mozjpeg-cli` ships MozJPEG's `cjpeg` encoder and `jpegtran` lossless transformer inside one self-contained Go executable. Download the binary for your system and run it – no C compiler, shared library or external runtime is required.
+
+> This is an unofficial project and is not affiliated with Mozilla or upstream MozJPEG.
+
+## What `mozjpeg` does
+
+| Mode | Command | Accepted inputs | What it does | Default output |
+| --- | --- | --- | --- | --- |
+| Encode | `mozjpeg <file>` | PNG, JPEG, binary PNM (`P6` PPM / `P5` PGM) | Compresses pixels to a web-ready JPEG | `<base>.jpg` (or `<base>.mozjpeg.jpg` for JPEG input) |
+| Lossless transform | `mozjpeg tran <flags> <file>` | JPEG | Re-packs as progressive, rotates, flips, crops or strips metadata without recompressing pixels | `<base>.tran.jpg` |
+
+Safe defaults prevent common JPEG mistakes:
+
+- **Originals stay untouched:** omitting `--output` writes to a separate file, and `mozjpeg` refuses to overwrite existing files unless you pass `--force`. Every file write uses an atomic write so an interrupted run never leaves a truncated JPEG.
+- **Metadata and colour survive:** camera EXIF, XMP, IPTC and ICC profiles are preserved by default unless you pass `--strip`.
+- **Transparency and phone rotation behave predictably:** transparent PNG pixels undergo alpha flattening onto `--background` (white by default). Under `--strip` in encode mode, orientation baking applies any EXIF orientation to the pixels first so rotated phone photos stay upright.
+
+## Quick start
+
+Encode a PNG to a progressive web JPEG at quality `85` (the default):
+
+```bash
+mozjpeg hero.png
+# writes hero.jpg
+```
+
+Recompress an existing JPEG at quality `80`:
+
+```bash
+mozjpeg -q 80 photo.jpg
+# writes photo.mozjpeg.jpg
+```
+
+Rotate a JPEG 90 degrees clockwise with no pixel recompression, and strip all metadata:
+
+```bash
+mozjpeg tran --rotate 90 --strip -o upright.jpg phone.jpg
+```
+
+## Why WebAssembly (and when to use native MozJPEG instead)
+
+Native MozJPEG is a C program that needs a separate native build for each operating system and CPU. `mozjpeg` compiles MozJPEG `4.1.1` (`cjpeg` and `jpegtran`) to WebAssembly, embeds both modules in the Go binary and runs them inside the process with [`wazy`](https://github.com/samyfodil/wazy). Every platform executes the exact same encoder bytes and produces byte-identical output.
+
+The trade-off is speed. On a 24-megapixel image, encoding through WebAssembly takes `1.72x`–`1.92x` as long as native `cjpeg` (`WITH_SIMD=OFF`), and lossless transforms take `1.41x`–`1.49x`. Use `mozjpeg` when one portable download and reproducible output matter most. Use native MozJPEG when maximum batch throughput matters most.
 
 ## Install
 
-### Release archive
+Prebuilt executables are published on [GitHub Releases](https://github.com/charlesroper/mozjpeg-cli/releases/latest) for five platforms: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` and `windows/amd64`.
 
-1. Download the archive for your platform from the
-   [releases page](https://github.com/charlesroper/mozjpeg-cli/releases),
-   for example `mozjpeg-v0.1.0-linux-amd64.tar.gz`.
-2. Verify the download against `checksums.txt`:
+### Download a release archive
+
+1. Download the archive for your platform and `checksums.txt` from [GitHub Releases](https://github.com/charlesroper/mozjpeg-cli/releases/latest) (for example, `mozjpeg-v0.3.0-linux-amd64.tar.gz`).
+2. Verify the SHA-256 digest before you extract the archive:
 
    ```bash
    # Linux
-   sha256sum -c checksums.txt
+   grep "mozjpeg-v0.3.0-linux-amd64.tar.gz$" checksums.txt | sha256sum -c -
+
    # macOS
-   shasum -a 256 -c checksums.txt
+   grep "mozjpeg-v0.3.0-darwin-arm64.tar.gz$" checksums.txt | shasum -a 256 -c -
    ```
 
-   On Windows, compare the output of this PowerShell command with the
-   matching line in `checksums.txt`:
+   If you use Windows PowerShell, compare this hash against `checksums.txt`:
 
    ```powershell
-   Get-FileHash .\mozjpeg-v0.1.0-windows-amd64.tar.gz -Algorithm SHA256
+   Get-FileHash .\mozjpeg-v0.3.0-windows-amd64.tar.gz -Algorithm SHA256
    ```
 
-3. Extract the archive. Each archive contains the binary (`mozjpeg`, or
-   `mozjpeg.exe` on Windows) plus `README.md`, `LICENSE` and
-   `THIRD_PARTY_NOTICES`.
+3. Extract the archive (which contains `mozjpeg` or `mozjpeg.exe`, `README.md`, `LICENSE` and `THIRD_PARTY_NOTICES`) into a directory on your `PATH`.
 
-WARNING: If macOS Gatekeeper or Windows SmartScreen warns on first run,
-approve the binary. The release binaries are not code-signed or notarised.
+WARNING: Approve the binary if macOS Gatekeeper or Windows SmartScreen warns on first run. Release binaries are not code-signed or notarised.
 
-4. Run the binary, for example `./mozjpeg --version`.
+4. Verify the installation:
 
-### Go install
+   ```bash
+   mozjpeg --version
+   ```
 
-If you have Go installed, install the latest version with:
+### Install with Go
+
+If you have Go installed (version in `go.mod`), run:
 
 ```bash
 go install github.com/charlesroper/mozjpeg-cli@latest
 ```
 
-Go places the binary in your Go bin directory (`~/go/bin` by default) under
-the name `mozjpeg-cli`, taken from the module path. If that directory is not
-on your `PATH`, add it. Verify the installation with
-`mozjpeg-cli --version`.
+Go installs the binary as `mozjpeg-cli` in your Go bin directory (`~/go/bin` by default). Add that directory to `PATH`, then verify with `mozjpeg-cli --version`. Both WebAssembly modules are committed to the repository, so Go builds work offline without `cgo`.
 
-Release and source builds name the binary `mozjpeg` explicitly. The embedded
-`cjpeg.wasm` and `jpegtran.wasm` modules are committed to the repository, so
-this build works offline.
-
-### Build from source
+<details>
+<summary>Build from source</summary>
 
 1. Clone the repository:
 
@@ -90,205 +119,211 @@ this build works offline.
    cd mozjpeg-cli
    ```
 
-2. From the repository directory, build with the Go toolchain named in
-   `go.mod`:
+2. Compile a static `mozjpeg` executable:
 
    ```bash
    CGO_ENABLED=0 go build -trimpath -o mozjpeg .
    ```
 
-## Usage
+</details>
 
-```bash
-# Encode a PNG file at quality 85
-mozjpeg -q 85 -o banner.jpg banner.png
+## Encode images
 
-# Write JPEG to stdout
-mozjpeg -o - input.png > output.jpg
+By default, `mozjpeg` writes a progressive JPEG at quality `85` with `4:2:0` chroma subsampling. Progressive JPEGs load smoothly on the web and are usually smaller than baseline JPEGs. These defaults fit photographs; pass `--sample 4:4:4` for screenshots, UI graphics or sharp coloured text, and lower `-q` for smaller files.
 
-# Read the input from stdin
-cat photo.png | mozjpeg - > photo.jpg
-```
+Common encode tasks:
 
-Supported inputs are PNG, JPEG and binary PPM (P6) or PGM (P5). The output
-is always JPEG. Flags may appear before or after the input path. Run
-`mozjpeg --help` for the full flag list.
+- Set a quality level and custom output path:
+
+  ```bash
+  mozjpeg -q 80 -o banner.jpg banner.png
+  ```
+
+- Keep sharp coloured text or UI edges with `4:4:4` subsampling:
+
+  ```bash
+  mozjpeg -q 90 --sample 4:4:4 -o diagram.jpg diagram.png
+  ```
+
+- Flatten a transparent PNG onto a dark background:
+
+  ```bash
+  mozjpeg --background '#111827' -o card.jpg logo.png
+  ```
+
+- Drop all metadata for web publication (bakes EXIF orientation into the pixels first):
+
+  ```bash
+  mozjpeg --strip -o web.jpg camera.jpg
+  ```
+
+- Encode from stdin to stdout in a shell pipeline:
+
+  ```bash
+  cat photo.png | mozjpeg - > photo.jpg
+  ```
+
+Flags may appear before or after the input path. Run `mozjpeg --help` to print the full usage summary.
+
+### Encode flags
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `-q`, `--quality` | `85` | JPEG quality, from 1 to 100. |
-| `-o`, `--output` | derived (see below) | Output JPEG path, or `-` for stdout. |
+| `-q`, `--quality` | `85` | Set JPEG quality from `1` to `100`. |
+| `-o`, `--output` | derived | Set the output JPEG path, or `-` for stdout. |
 | `--progressive` | on | Write a progressive JPEG. |
-| `--baseline` | off | Write a baseline JPEG instead. Cannot be combined with `--progressive`. |
-| `--sample` | `4:2:0` | Chroma subsampling: `4:2:0`, `4:2:2` or `4:4:4`. |
+| `--baseline` | off | Write a baseline JPEG instead. Cannot combine with `--progressive`. |
+| `--sample` | `4:2:0` | Set chroma subsampling: `4:2:0`, `4:2:2` or `4:4:4`. |
 | `--grayscale` | off | Encode a grayscale JPEG. |
-| `--background` | `#ffffff` | Colour (`#rrggbb`) used to flatten transparency. |
-| `--strip` | off | Drop all metadata. EXIF orientation is applied to the pixels first. |
-| `--force` | off | Overwrite an existing output file or the input file. |
-| `--version` | | Print the tool, MozJPEG, wazy and Go versions, the `cjpeg.wasm` and `jpegtran.wasm` SHA-256 hashes and the OS/arch, then exit. |
+| `--background` | `#ffffff` | Set the `#rrggbb` colour for alpha flattening. |
+| `--strip` | off | Drop all metadata and apply EXIF orientation to pixels first. |
+| `--force` | off | Allow overwrite of an existing file or the input file. |
+| `--version` | | Print tool, MozJPEG, `wazy`, Go, OS/arch and `.wasm` SHA-256 details, then exit. |
 | `-h`, `--help` | | Print usage, then exit. |
 
-### Behaviour
+### Encode rules
 
-- If you omit `--output`, `mozjpeg` replaces a non-JPEG input's extension
-  with `.jpg`. A JPEG input becomes `<base>.mozjpeg.jpg`, so the source file
-  is never the output by default.
-- `mozjpeg` refuses to overwrite an existing output file, and refuses an
-  output path that resolves to the input path, unless you pass `--force`.
-- Use `-` as the input to read stdin. With `-` input and no `--output`,
-  `mozjpeg` writes the JPEG to stdout. It refuses to write a binary JPEG
-  to a terminal.
-- Metadata is preserved by default. Preserved JPEG segments are `APP1`
-  (EXIF and XMP), `APP2` (ICC profile) and `APP13` (IPTC). PNG `iCCP` and
-  `eXIf` chunks are converted to JPEG segments. Source `APP0` (JFIF) and
-  `APP14` (Adobe) segments are never preserved.
-- `--strip` drops all metadata and applies any EXIF orientation to the
-  pixels first.
-- `mozjpeg` flattens transparent pixels onto the `--background` colour
-  because JPEG has no alpha channel.
-- Exit codes: `0` on success, `1` for a usage error and `2` for a read,
-  decode, encode or write error.
+- If you pass `-` as input with no `--output`, `mozjpeg` writes the JPEG to stdout.
+- If stdout is a terminal, `mozjpeg` refuses to write raw JPEG bytes and exits `1`.
+- If the output path exists or resolves to the input path, `mozjpeg` refuses to overwrite it unless you pass `--force`.
 
-### Transform a JPEG with `tran`
+<details>
+<summary>Metadata, colour profiles and input format details</summary>
 
-`mozjpeg tran` performs a lossless transform on a finished JPEG. It
-rearranges the stored blocks or metadata without decoding and
-re-encoding the image, so the pixels are not recompressed. Name at
-least one operation: a bare `tran` is a usage error. You can combine
-operations in one invocation. Run `mozjpeg tran --help` for the full
-flag list.
+- **Supported inputs:** 8-bit and 16-bit PNG, RGB and grayscale JPEG, and binary PNM (`P6` PPM and `P5` PGM, passed through after validation). Format detection inspects file bytes, not the extension.
+- **16-bit PNG:** downconverted to 8-bit with rounding; emits a warning on stderr.
+- **Preserved segments (JPEG input):** `APP1` (EXIF and XMP), `APP2` (ICC profile) and `APP13` (IPTC). Source `APP0` (JFIF) and `APP14` (Adobe) segments are never copied so encoder framing and colour semantics stay valid.
+- **Preserved chunks (PNG input):** `iCCP` (converted to JPEG `APP2`) and `eXIf` (converted to JPEG `APP1`). Uncarriable PNG chunks (such as text, time, resolution or colour chunks) trigger a stderr warning and are omitted.
+- **Colour spaces:** pixel values are not converted between colour spaces; ICC profiles are preserved unchanged, and untagged inputs are treated as sRGB. CMYK and YCCK JPEGs are rejected in encode mode.
+- **Pixel cap:** inputs above 100 megapixels are rejected before decode (exit `2`).
 
-```bash
-# Re-pack a baseline JPEG as progressive (pixels unchanged)
-mozjpeg tran --progressive -o web.jpg photo.jpg
+</details>
 
-# Rotate clockwise by 90, 180 or 270 degrees
-mozjpeg tran --rotate 90 -o upright.jpg photo.jpg
+## Lossless transforms (`tran`)
 
-# Flip: horizontal mirrors left-right, vertical mirrors top-bottom
-mozjpeg tran --flip horizontal -o mirrored.jpg scan.jpg
+`mozjpeg tran` performs a lossless transform on an existing JPEG. It rearranges stored JPEG blocks or metadata without recompression, so pixel quality stays intact. Specify at least one operation; a bare `mozjpeg tran` exits `1`. You can combine operations in one command.
 
-# Crop to a block-aligned WxH+X+Y rectangle in stored-image coordinates
-mozjpeg tran --crop 640x480+160+160 -o cropped.jpg photo.jpg
+Common transform tasks:
 
-# Strip all metadata
-mozjpeg tran --strip -o shared.jpg photo.jpg
+- Re-pack a baseline JPEG as progressive (pixels unchanged):
 
-# Combine operations, for example rotate and strip in one pass
-mozjpeg tran --rotate 90 --strip -o upright.jpg phone.jpg
-```
+  ```bash
+  mozjpeg tran --progressive -o web.jpg photo.jpg
+  ```
 
-- The input must be JPEG by content, not by file name. PNG, PPM and
-  other formats are rejected. Baseline, progressive, grayscale and
-  CMYK JPEGs are accepted.
-- If you omit `--output`, `mozjpeg tran` writes `<base>.tran.jpg`
-  alongside the input, so the source file is never the output by
-  default. It refuses to overwrite an existing output, or an output
-  that is the input file, unless you pass `--force`.
-- Use `-` as the input to read stdin. With `-` input and no
-  `--output`, the JPEG is written to stdout, as it is with `-o -`.
-  `mozjpeg tran` refuses to write a binary JPEG to a terminal.
-- Metadata is preserved by default, including EXIF, ICC profile and
-  comments. `--strip` drops all metadata. Unlike encode mode,
-  `--strip` in tran mode does not apply EXIF orientation to the
-  pixels, because the pixels are never decoded.
-- Crop is block-aligned only: `x`, `y`, width and height must each
-  align to the image's MCU block grid, and a misaligned rectangle is
-  rejected before any output is written. There is no imperfect crop.
-  Coordinates refer to the stored image from its top-left corner, and
-  the crop is applied before any rotate or flip, whatever order the
-  flags are in.
-- When `--rotate` and `--flip` are combined, the image is rotated
-  first and then flipped.
-- Rotate or flip on dimensions that are not block-grid multiples
-  can leave edge pixels not exactly rearranged.
-- After a rotate or flip, a non-1 EXIF orientation tag is reset to 1
-  (an orientation reset), preserving the rest of the EXIF, so viewers
-  do not apply the stale tag a second time. Crop, progressive re-pack
-  and strip on their own never reset it.
-- Exit codes: `0` on success, `1` for a usage error (bad flag values,
-  no operation, misaligned crop) and `2` for an input or processing
-  failure.
+- Rotate clockwise by `90`, `180` or `270` degrees:
 
-## Defaults
+  ```bash
+  mozjpeg tran --rotate 90 -o upright.jpg photo.jpg
+  ```
 
-The default encode is quality `85`, progressive JPEG and `4:2:0` chroma
-subsampling. These defaults suit photographic web images. Pass
-`--sample 4:4:4` for text or line art. Lower `--quality` for smaller files.
+- Mirror left-right or top-bottom:
+
+  ```bash
+  mozjpeg tran --flip horizontal -o mirrored.jpg scan.jpg
+  ```
+
+- Crop to a block-aligned `WxH+X+Y` rectangle:
+
+  ```bash
+  mozjpeg tran --crop 640x480+160+160 -o cropped.jpg photo.jpg
+  ```
+
+- Strip all metadata without recompression:
+
+  ```bash
+  mozjpeg tran --strip -o shared.jpg photo.jpg
+  ```
+
+- Combine rotate and strip in one command:
+
+  ```bash
+  mozjpeg tran --rotate 90 --strip -o upright.jpg phone.jpg
+  ```
+
+### Transform flags
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--progressive` | off | Re-pack the JPEG as progressive. |
+| `--rotate` | none | Rotate stored pixels clockwise by `90`, `180` or `270` degrees. |
+| `--flip` | none | Flip stored pixels: `horizontal` or `vertical`. |
+| `--crop` | none | Crop stored pixels to a block-aligned `WxH+X+Y` rectangle. |
+| `--strip` | off | Drop all metadata (does not bake EXIF orientation). |
+| `-o`, `--output` | `<base>.tran.jpg` | Set the output JPEG path, or `-` for stdout. |
+| `--force` | off | Allow overwrite of an existing file or the input file. |
+| `-h`, `--help` | | Print `tran` usage, then exit. |
+
+### Transform rules
+
+- The input must be a JPEG by content (baseline, progressive, grayscale and CMYK JPEGs are accepted; PNG and PNM are rejected).
+- When `--output` is omitted, `mozjpeg tran` writes `<base>.tran.jpg` beside the input. Stdin (`-`) and TTY guards work the same way as encode mode.
+- Metadata is preserved by default unless you pass `--strip`. Unlike encode mode, `tran --strip` never decodes pixels and does not perform orientation baking.
+- After `--rotate` or `--flip` without `--strip`, `mozjpeg tran` performs an orientation reset. It sets any non-1 EXIF orientation tag to `1` and preserves all other EXIF fields, so viewers do not rotate the image twice.
+
+<details>
+<summary>Crop alignment and operation order</summary>
+
+- **Block-aligned crop only:** `x`, `y`, width and height must align to the JPEG's MCU block grid (typically 8 or 16 pixels, determined by subsampling). Misaligned rectangles exit `1` before any file is written.
+- **Operation order:** regardless of flag order, `--crop` applies first in stored-image coordinates, then `--rotate`, then `--flip`.
+- **Non-multiple edge dimensions:** if JPEG dimensions are not multiples of the MCU block grid, `--rotate` and `--flip` can leave edge pixels not cleanly rearranged.
+
+</details>
+
+## Exit codes
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `1` | Usage error (bad flags, invalid values, bare `tran`, misaligned crop or binary stdout to a terminal). |
+| `2` | Runtime error (unreadable input, unsupported format, pixel cap exceeded, decode/encode/transform failure or refused overwrite). |
 
 ## Performance
 
-With the `wazy` runtime, persistent on-disk compilation caching (stored under
-`<os.UserCacheDir()>/mozjpeg/wasm-cache`, falling back silently to in-memory
-compilation if unavailable) and fast pixel-flattening paths, dual-architecture
-interleaved benchmarks on hosted GitHub Actions runners (`ubuntu-24.04`
-`amd64`, Xeon 6973P-C; `ubuntu-24.04-arm` `arm64`; headless, six rounds,
-`p = 0.002`) measured:
+`mozjpeg` compiles its embedded WebAssembly modules with `wazy` and caches the native machine code under `<os.UserCacheDir()>/mozjpeg/wasm-cache`, falling back silently to in-memory compilation if the cache directory is unavailable. Repeat CLI invocations skip recompilation.
 
-- **24 MP PPM encode (`-q 85`, vs native MozJPEG 4.1.1 `WITH_SIMD=OFF`):**
-  1.767s vs 0.918s on `amd64` (**1.92x**), and 1.844s vs 1.071s on `arm64`
-  (**1.72x**).
-- **3 MP `tran` transforms (vs native `jpegtran` 4.1.1):** 550.5ms vs 383.8ms
-  (`--progressive`, **1.43x**) and 604.7ms vs 429.3ms (`--rotate 90`,
-  **1.41x**) on `amd64`; 541.3ms (**1.49x**) and 591.6ms (**1.48x**) on
-  `arm64`.
-- **Warm small-image CLI startup (256x256):** 27.5ms encode / 22.5ms `tran`
-  on `amd64`, and 27.7ms / 21.9ms on `arm64` (84–87% faster than `v0.2.0`).
-- **Overall speedup vs `v0.2.0` (`wazero`):** 62.9% lower wall-time geomean
-  on `amd64` and 66.4% lower on `arm64`, with ~49% lower peak RSS and
-  byte-identical output across every workload.
+Dual-architecture interleaved benchmarks (six rounds, `p = 0.002`, `0.00%` SHA-256 output drift across all runs) on shared GitHub Actions runners (`ubuntu-24.04` `amd64`, Xeon 6973P-C; `ubuntu-24.04-arm` `arm64`; headless, no screen; run `51924927006`, native comparator MozJPEG `4.1.1` built with `WITH_SIMD=OFF`):
 
-See [docs/benchmark-wazy.md](docs/benchmark-wazy.md) for full conditions,
-per-lever experiment results and every sample, and
-[docs/benchmark-24mp.md](docs/benchmark-24mp.md) for the historical
-`wazero` baseline.
+| Workload (`-q 85` defaults) | `amd64` median | `arm64` median | vs native 4.1.1 (`amd64` / `arm64`) | vs `v0.2.0` (`wazero`) |
+| --- | ---: | ---: | ---: | ---: |
+| 24MP PPM encode (`6000x4000`) | `1.767s` | `1.844s` | `1.92x` / `1.72x` | `-44.3%` / `-48.8%` |
+| 3MP PNG end-to-end encode (`2000x1504`) | `799.8ms` | `780.0ms` | – | `-43.0%` / `-50.9%` |
+| 3MP JPEG end-to-end encode (`2000x1504`) | `841.9ms` | `837.6ms` | – | `-44.4%` / `-50.6%` |
+| 3MP `tran --progressive` / `--rotate 90` | `550.5ms` / `604.7ms` | `541.3ms` / `591.6ms` | `1.43x` / `1.41x` (`amd64`); `1.49x` / `1.48x` (`arm64`) | `-42.7%` to `-43.3%` |
+| Warm CLI startup (`256x256` encode / `tran`) | `27.5ms` / `22.5ms` | `27.7ms` / `21.9ms` | – | `-83.7%` to `-87.0%` |
 
-## Known limitations
+Overall wall-time geomean dropped `62.9%` on `amd64` and `66.4%` on `arm64` compared with `v0.2.0` (`wazero`), while peak RSS dropped `~49%`. Read [the full dual-architecture benchmark report](docs/benchmark-wazy.md) for every per-sample timing, RSS measurement and isolated experiment, or [the historical `wazero` 24MP report](docs/benchmark-24mp.md).
 
-- Inputs are limited to PNG, JPEG and binary PPM/PGM. WebP, AVIF, BMP,
-  TIFF and HEIC inputs are rejected. `mozjpeg` does not resize, search
-  for a quality setting or process folders in batch. Cropping is
-  available only as a block-aligned `tran` operation, not in encode mode.
-- CMYK and YCCK JPEG inputs (four components) are rejected in encode
-  mode (`tran` accepts them). Pixel values are never converted between
-  colour spaces: `mozjpeg` preserves an ICC profile verbatim and passes
-  the pixels through unchanged.
-- `mozjpeg` rejects inputs over 100 megapixels before it decodes them. It
-  downconverts 16-bit PNGs to 8-bit and warns on stderr.
-- Encoding warns on stderr about PNG chunks with no JPEG equivalent, such as
-  text, time, resolution or colour chunks. `mozjpeg` omits them from the
-  output.
-- The release binaries are not code-signed or notarised, so macOS
-  Gatekeeper and Windows SmartScreen may warn on first run.
+## What `mozjpeg` does not do
+
+- **No other image formats:** WebP, AVIF, BMP, TIFF and HEIC inputs are rejected.
+- **No batch directories, resizing or quality search:** `mozjpeg` processes one image per invocation. For multi-format folders or perceptual quality search, see [picrunch](https://github.com/charlesroper/picrunch).
+- **No CMYK encoding or colour-space conversion:** CMYK JPEGs work in `tran` mode only.
+- **No inputs above 100 megapixels:** enforced before decode to cap memory use.
+- **No code signing yet:** release binaries are checksummed but not signed or notarised.
 
 ## Development
 
-Run the test suite with `go test ./...`. The suite includes unit and
-integration tests through the CLI. It also includes a golden SHA-256 test
-that locks the encoder output for a fixed 32x32 fixture at quality 85
-(`TestGolden32x32Q85` in `golden_test.go`). A black-box smoke test builds
-the binary and runs it as a subprocess (`TestBinarySmoke` in
-`smoke_test.go`).
+- Run the full test suite (includes golden SHA-256 checks `TestGolden32x32Q85` and `TestGoldenTranProgressive` in `golden_test.go`, plus subprocess check `TestBinarySmoke` in `smoke_test.go`):
 
-CI runs the suite, `go vet ./...` and a `gofmt` check on Linux, macOS and
-Windows. It fuzzes the metadata parsers on Linux.
+  ```bash
+  go test ./...
+  ```
 
-If an intentional MozJPEG or wazy upgrade changes the encoder output,
-run this command to regenerate the golden hash:
+- Run the race detector on Linux or macOS:
 
-```bash
-go test -run TestGolden32x32Q85 -update .
-```
+  ```bash
+  go test -race ./...
+  ```
 
-Review the new hash before you commit it.
+- Regenerate golden hashes only after an intentional MozJPEG or `wazy` upgrade, then inspect the diff before commit:
 
-See `internal/wasm/README.md` for the pinned WebAssembly sources and the
-rebuild procedure. Version tags (`v*`) trigger the release workflow. It
-cross-compiles the five platform binaries, builds the archives, writes
-`checksums.txt` and publishes the release.
+  ```bash
+  go test -run TestGolden -update .
+  ```
+
+CI runs `gofmt`, `go vet ./...`, builds and `go test` on Linux (`-race` plus six parser fuzz targets), macOS and Windows. For pinned WebAssembly sources and reproducible rebuild checks, read [internal/wasm/README.md](internal/wasm/README.md). Architecture decisions live in [docs/adr/](docs/adr/). Push a `v*` tag to trigger [.github/workflows/release.yml](.github/workflows/release.yml), which cross-compiles all five targets, writes `checksums.txt` and publishes the release.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). Third-party software is listed in
-[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). This software is based in part
-on the work of the Independent JPEG Group.
+MIT – see [LICENSE](LICENSE). Third-party licences and source provenance are listed in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). This software is based in part on the work of the Independent JPEG Group.
