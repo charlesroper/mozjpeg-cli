@@ -1,5 +1,7 @@
 # 24 MP benchmark (ADR 0001 gate)
 
+> Historical `wazero v1.10.1` baseline. For the current `wazy v0.10.0` + disk cache + `flattenToPNM` dual-architecture benchmarks (where 24 MP encoding drops to 1.72–1.92× native), see [docs/benchmark-wazy.md](benchmark-wazy.md).
+
 Recorded 2026-12-13 from `Test24MPBenchmarkGate` (`benchmark_test.go`).
 Reproduce with:
 
