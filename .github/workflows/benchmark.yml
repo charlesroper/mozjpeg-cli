@@ -1,94 +1,241 @@
-name: Benchmark 24MP
+name: Benchmark
 
-# Informational only: dispatch manually to measure the 24 MP wasm/native
-# ratio (ADR 0001 gate) on a hosted x86_64 runner. Hosted-runner noise
-# makes the ratio unsuitable as a pass/fail gate, so the benchmark step
-# never fails this workflow; results are recorded in the run summary, the
-# job log and an uploaded artifact. See docs/benchmark-24mp.md.
+# Dual-arch (amd64 + arm64) interleaved before/after A/B benchmark with
+# benchstat and native MozJPEG 4.1.1 reference. Checks SHA-256 byte
+# identity across baseline, candidate, and native outputs.
 
 on:
   workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: "Baseline git ref (tag, branch, or SHA)"
+        required: false
+        type: string
+        default: "v0.2.0"
+      rounds:
+        description: "Number of interleaved benchmark rounds"
+        required: false
+        type: string
+        default: "6"
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NO_COLOR: "1"
+  BENCHSTAT_VERSION: 331cfee220ce54d788076ce2dacde2fcfb53519a
+  MOZJPEG_VERSION: v4.1.1
+  MOZJPEG_SHA256: 66b1b8d6b55d263f35f27f55acaaa3234df2a401232de99b6d099e2bb0a9d196
+  CMAKE_VERSION: 3.31.9
+
 jobs:
   benchmark:
-    runs-on: ubuntu-latest
+    name: Benchmark (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            cmake_arch: x86_64
+            cmake_sha256: 312d78e0b7c5c9b4a97a87a46c3e525aa84895fe8135c238c4616bba73dc9518
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            cmake_arch: aarch64
+            cmake_sha256: 09b7127b09e3d3ed5fa894f4e59f6a01112f267da6acc4249e46dba97b14afcb
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: candidate
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+
+      - name: Checkout baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
-      - name: Install pinned CMake 3.31.9
-        shell: bash
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/cmake-3.31.9"
-          mkdir -p "$dir"
-          curl -fsSL -o "$dir/cmake.tar.gz" https://cmake.org/files/v3.31/cmake-3.31.9-linux-x86_64.tar.gz
-          echo "312d78e0b7c5c9b4a97a87a46c3e525aa84895fe8135c238c4616bba73dc9518  $dir/cmake.tar.gz" | sha256sum -c -
-          tar -xzf "$dir/cmake.tar.gz" -C "$dir"
-          echo "$dir/cmake-3.31.9-linux-x86_64/bin" >> "$GITHUB_PATH"
-          "$dir/cmake-3.31.9-linux-x86_64/bin/cmake" --version
-      - name: Build native cjpeg 4.1.1 (pinned, WITH_SIMD=OFF)
-        id: native
-        shell: bash
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/mozjpeg-native"
-          mkdir -p "$work"
-          curl -fsSL -o "$work/mozjpeg.tar.gz" https://github.com/mozilla/mozjpeg/archive/refs/tags/v4.1.1.tar.gz
-          echo "66b1b8d6b55d263f35f27f55acaaa3234df2a401232de99b6d099e2bb0a9d196  $work/mozjpeg.tar.gz" | sha256sum -c -
-          tar -xzf "$work/mozjpeg.tar.gz" -C "$work"
-          tar -tzf "$work/mozjpeg.tar.gz" > "$work/tar-list.txt"
-          src="$work/$(head -n 1 "$work/tar-list.txt" | cut -d/ -f1)"
-          cmake -S "$src" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DWITH_SIMD=OFF -DENABLE_SHARED=OFF -DPNG_SUPPORTED=OFF -DWITH_TURBOJPEG=OFF
-          cmake --build "$work/build" --target cjpeg-static --parallel "$(nproc)"
-          native="$work/build/cjpeg-static"
-          if [[ ! -x "$native" ]]; then
-            native=$(find "$work/build" -maxdepth 1 -name 'cjpeg-static*' -type f | head -n 1)
-          fi
-          test -n "$native" && test -x "$native"
-          "$native" -version
-          echo "path=$native" >> "$GITHUB_OUTPUT"
-      - name: Run 24 MP benchmark gate (informational, non-gating)
-        continue-on-error: true
-        shell: bash
+          ref: ${{ inputs.baseline_ref || 'v0.2.0' }}
+          path: baseline
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: candidate/go.mod
+          cache-dependency-path: candidate/go.sum
+
+      - name: Prepare workspace and install benchstat
         env:
-          MOZJPEG_BENCHMARK_24MP: "1"
-          MOZJPEG_NATIVE_CJPEG: ${{ steps.native.outputs.path }}
+          INPUT_ROUNDS: ${{ inputs.rounds || '6' }}
         run: |
           set -euo pipefail
-          go test -run Test24MPBenchmarkGate -v -count=1 . 2>&1 | tee "$RUNNER_TEMP/benchmark-24mp.log"
-      - name: Summarize benchmark result
-        if: always()
-        shell: bash
+          if ! [[ "$INPUT_ROUNDS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::rounds must be a positive integer, got '$INPUT_ROUNDS'" >&2
+            exit 1
+          fi
+          work="$RUNNER_TEMP/bench"
+          mkdir -p "$work/bin" "$work/fixtures" "$work/results" \
+            "$work/cache-baseline" "$work/cache-candidate"
+          GOBIN="$work/bin" go install "golang.org/x/perf/cmd/benchstat@${BENCHSTAT_VERSION}"
+          echo "$work/bin" >> "$GITHUB_PATH"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          echo "ROUNDS=$INPUT_ROUNDS" >> "$GITHUB_ENV"
+
+      - name: Install pinned CMake 3.31.9
+        env:
+          CMAKE_ARCH: ${{ matrix.cmake_arch }}
+          CMAKE_SHA256: ${{ matrix.cmake_sha256 }}
         run: |
-          log="$RUNNER_TEMP/benchmark-24mp.log"
-          {
-            echo "## 24 MP benchmark (informational, non-gating)"
-            echo
-            echo "- Runner: $RUNNER_OS/$RUNNER_ARCH ($(uname -m)), $(nproc) CPUs"
-            echo "- Native comparator: MozJPEG 4.1.1 cjpeg-static, WITH_SIMD=OFF (docs/benchmark-24mp.md recipe)"
-            echo "- The ADR 0001 gate (<= 3x) is reported by the test but does not fail this workflow; hosted-runner noise makes it unsuitable as a gate."
-            echo
-            if [[ -f "$log" ]]; then
-              echo '```text'
-              cat "$log"
-              echo '```'
+          set -euo pipefail
+          dir="$WORK/cmake"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/cmake.tar.gz" \
+            "https://cmake.org/files/v${CMAKE_VERSION%.*}/cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}.tar.gz"
+          echo "${CMAKE_SHA256}  ${dir}/cmake.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/cmake.tar.gz" -C "$dir"
+          echo "$dir/cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}/bin" >> "$GITHUB_PATH"
+          "$dir/cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}/bin/cmake" --version
+
+      - name: Build native MozJPEG 4.1.1 (cjpeg + jpegtran, WITH_SIMD=OFF)
+        run: |
+          set -euo pipefail
+          work="$WORK/mozjpeg-native"
+          mkdir -p "$work"
+          curl -fsSL -o "$work/mozjpeg.tar.gz" \
+            "https://github.com/mozilla/mozjpeg/archive/refs/tags/${MOZJPEG_VERSION}.tar.gz"
+          echo "${MOZJPEG_SHA256}  ${work}/mozjpeg.tar.gz" | sha256sum -c -
+          tar -xzf "$work/mozjpeg.tar.gz" -C "$work"
+          src="$work/mozjpeg-${MOZJPEG_VERSION#v}"
+          cmake -S "$src" -B "$work/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWITH_SIMD=OFF -DENABLE_SHARED=OFF -DPNG_SUPPORTED=OFF -DWITH_TURBOJPEG=OFF
+          cmake --build "$work/build" --target cjpeg-static jpegtran-static --parallel "$(nproc)"
+          "$work/build/cjpeg-static" -version 2>&1 || true
+          echo "NATIVE_CJPEG=$work/build/cjpeg-static" >> "$GITHUB_ENV"
+          echo "NATIVE_JPEGTRAN=$work/build/jpegtran-static" >> "$GITHUB_ENV"
+
+      - name: Build baseline, candidate, and benchmark test binary
+        run: |
+          set -euo pipefail
+          (cd baseline && CGO_ENABLED=0 go build -trimpath -o "$WORK/bin/mozjpeg-baseline" .)
+          (cd candidate && CGO_ENABLED=0 go build -trimpath -o "$WORK/bin/mozjpeg-candidate" .)
+          (cd candidate && go test -c -o "$WORK/bin/bench.test" .)
+          echo "Baseline binary: $(stat -c%s "$WORK/bin/mozjpeg-baseline") bytes"
+          "$WORK/bin/mozjpeg-baseline" --version
+          echo "Candidate binary: $(stat -c%s "$WORK/bin/mozjpeg-candidate") bytes"
+          "$WORK/bin/mozjpeg-candidate" --version
+
+      - name: Record baseline output hashes and verify candidate + native identity
+        run: |
+          set -euo pipefail
+          export MOZJPEG_BENCH_FIXTURE_DIR="$WORK/fixtures"
+          export MOZJPEG_BENCH_HASHES_FILE="$WORK/results/hashes.json"
+
+          # Generate fixtures and record baseline SHA-256 hashes (also warms baseline cache).
+          MOZJPEG_BENCH_BIN="$WORK/bin/mozjpeg-baseline" \
+            MOZJPEG_BENCH_CACHE_DIR="$WORK/cache-baseline" \
+            MOZJPEG_BENCH_HASHES_MODE=record \
+            "$WORK/bin/bench.test" -test.run='^$' \
+              -test.bench='^Benchmark(StartupEncodeWarm|StartupTranWarm|EndToEndPNG3MP|EndToEndJPEG3MP|Encode24MPPPM|TranProgressive3MP|TranRotate90_3MP)$' \
+              -test.benchtime=1x -test.count=1
+
+          # Verify candidate matches every baseline output byte-for-byte (also warms candidate cache).
+          MOZJPEG_BENCH_BIN="$WORK/bin/mozjpeg-candidate" \
+            MOZJPEG_BENCH_CACHE_DIR="$WORK/cache-candidate" \
+            MOZJPEG_BENCH_HASHES_MODE=verify \
+            "$WORK/bin/bench.test" -test.run='^$' \
+              -test.bench='^Benchmark(StartupEncodeWarm|StartupTranWarm|EndToEndPNG3MP|EndToEndJPEG3MP|Encode24MPPPM|TranProgressive3MP|TranRotate90_3MP)$' \
+              -test.benchtime=1x -test.count=1
+
+          # Verify native MozJPEG 4.1.1 matches baseline byte-for-byte on 24MP PPM and tran.
+          MOZJPEG_NATIVE_CJPEG="$NATIVE_CJPEG" \
+            MOZJPEG_NATIVE_JPEGTRAN="$NATIVE_JPEGTRAN" \
+            MOZJPEG_BENCH_HASHES_MODE=verify \
+            "$WORK/bin/bench.test" -test.run='^$' \
+              -test.bench='^BenchmarkNative(Encode24MPPPM|TranProgressive3MP|TranRotate90_3MP)$' \
+              -test.benchtime=1x -test.count=1
+
+          cat "$WORK/results/hashes.json"
+
+      - name: Run interleaved benchmark rounds
+        run: |
+          set -euo pipefail
+          export MOZJPEG_BENCH_FIXTURE_DIR="$WORK/fixtures"
+          export MOZJPEG_BENCH_HASHES_FILE="$WORK/results/hashes.json"
+          export MOZJPEG_BENCH_HASHES_MODE=verify
+          bench_re='^Benchmark(StartupEncodeCold|StartupEncodeWarm|StartupTranCold|StartupTranWarm|EndToEndPNG3MP|EndToEndJPEG3MP|Encode24MPPPM|TranProgressive3MP|TranRotate90_3MP)$'
+          native_re='^BenchmarkNative(Encode24MPPPM|TranProgressive3MP|TranRotate90_3MP)$'
+
+          run_arm() {
+            local arm="$1"
+            local bin="$2"
+            local cache="$3"
+            MOZJPEG_BENCH_BIN="$bin" \
+              MOZJPEG_BENCH_CACHE_DIR="$cache" \
+              "$WORK/bin/bench.test" -test.run='^$' -test.bench="$bench_re" -test.benchtime=1x -test.count=1 \
+              | tee -a "$WORK/results/${arm}.txt"
+          }
+
+          for r in $(seq 1 "$ROUNDS"); do
+            echo "=== Round ${r}/${ROUNDS} ==="
+            if (( r % 2 == 1 )); then
+              run_arm baseline "$WORK/bin/mozjpeg-baseline" "$WORK/cache-baseline"
+              run_arm candidate "$WORK/bin/mozjpeg-candidate" "$WORK/cache-candidate"
             else
-              echo "Benchmark log not found (setup or build failed before the test ran)."
+              run_arm candidate "$WORK/bin/mozjpeg-candidate" "$WORK/cache-candidate"
+              run_arm baseline "$WORK/bin/mozjpeg-baseline" "$WORK/cache-baseline"
             fi
+            MOZJPEG_NATIVE_CJPEG="$NATIVE_CJPEG" \
+              MOZJPEG_NATIVE_JPEGTRAN="$NATIVE_JPEGTRAN" \
+              "$WORK/bin/bench.test" -test.run='^$' -test.bench="$native_re" -test.benchtime=1x -test.count=1 \
+              | tee -a "$WORK/results/native.txt"
+          done
+
+      - name: Compare with benchstat and summarize
+        env:
+          ARCH: ${{ matrix.arch }}
+          BASELINE_REF: ${{ inputs.baseline_ref || 'v0.2.0' }}
+        run: |
+          set -euo pipefail
+          # Normalize BenchmarkNative* names to match WASM names for direct benchstat comparison.
+          sed 's/^BenchmarkNative/Benchmark/' "$WORK/results/native.txt" > "$WORK/results/native-aligned.txt"
+
+          benchstat -alpha 0.05 "$WORK/results/baseline.txt" "$WORK/results/candidate.txt" \
+            | tee "$WORK/results/benchstat-vs-baseline.txt"
+          echo ""
+          benchstat -alpha 0.05 "$WORK/results/native-aligned.txt" "$WORK/results/candidate.txt" \
+            | tee "$WORK/results/benchstat-vs-native.txt"
+
+          {
+            echo "## Benchmark (${ARCH}) — candidate vs ${BASELINE_REF} (${ROUNDS} interleaved rounds)"
+            echo
+            echo "- Runner: \`$RUNNER_OS/$RUNNER_ARCH\` (\`$(uname -m)\`), \`$(nproc)\` CPUs"
+            echo "- Baseline ref: \`${BASELINE_REF}\` (\`$(stat -c%s "$WORK/bin/mozjpeg-baseline")\` bytes)"
+            echo "- Candidate SHA: \`$GITHUB_SHA\` (\`$(stat -c%s "$WORK/bin/mozjpeg-candidate")\` bytes)"
+            echo "- Native reference: MozJPEG 4.1.1 \`cjpeg-static\` / \`jpegtran-static\` (\`WITH_SIMD=OFF\`)"
+            echo "- Output invariance: **PASS** (0% SHA-256 drift across baseline, candidate, and native)"
+            echo
+            echo "### Candidate vs baseline (\`${BASELINE_REF}\`)"
+            echo '```text'
+            cat "$WORK/results/benchstat-vs-baseline.txt"
+            echo '```'
+            echo
+            echo "### Candidate vs native MozJPEG 4.1.1 (\`WITH_SIMD=OFF\`)"
+            echo '```text'
+            cat "$WORK/results/benchstat-vs-native.txt"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload benchmark log
+
+      - name: Upload benchmark artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark-24mp-${{ github.run_id }}
-          path: ${{ runner.temp }}/benchmark-24mp.log
+          name: benchmark-${{ matrix.arch }}-${{ github.run_id }}
+          path: ${{ env.WORK }}/results
           if-no-files-found: ignore
           retention-days: 90
