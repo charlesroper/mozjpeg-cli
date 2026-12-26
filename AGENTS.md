@@ -30,4 +30,4 @@ Prefer the Go standard library. Add a third-party dependency when it clearly rep
 
 ## Parallel integration
 
-Merge parallel subagent branches onto an integration branch in a dedicated integration worktree (`git worktree add`), never in a checkout that holds uncommitted user work. Orchestrators merge branches that are already on the integration tip directly with `git merge --ff-only` and run `go test ./...`, without spawning a merger subagent. Non-fast-forward merges pass explicit Conventional `-m` messages per `/root/.config/agent/commit-policy.md`.
+Merge parallel subagent branches onto an integration branch in a dedicated integration worktree (`git worktree add`), never in a checkout that holds uncommitted user work. Orchestrators merge branches that are already on the integration tip directly with `git merge --ff-only` and run `go test ./...`, without spawning a merger subagent. Non-fast-forward merges pass explicit Conventional `-m` messages.

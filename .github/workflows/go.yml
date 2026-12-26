@@ -42,7 +42,13 @@ jobs:
           fi
           go build -trimpath -buildvcs=false -o "mozjpeg$ext" .
       - name: Test (includes binary smoke test)
-        run: go test ./...
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            go test -race ./...
+          else
+            go test ./...
+          fi
       - name: Fuzz smoke (parsers, Linux only)
         if: runner.os == 'Linux'
         run: |

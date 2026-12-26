@@ -50,6 +50,16 @@ jobs:
             cmake_arch: aarch64
             cmake_sha256: 09b7127b09e3d3ed5fa894f4e59f6a01112f267da6acc4249e46dba97b14afcb
     steps:
+      - name: Validate baseline_ref
+        env:
+          BASELINE_REF: ${{ inputs.baseline_ref || 'v0.2.0' }}
+        run: |
+          set -euo pipefail
+          if [[ "$BASELINE_REF" =~ ^[0-9a-fA-F]{4,39}$ ]]; then
+            echo "::error::baseline_ref '$BASELINE_REF' looks like an abbreviated SHA; actions/checkout requires a branch, tag, or full 40-char SHA" >&2
+            exit 1
+          fi
+
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

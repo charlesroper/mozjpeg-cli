@@ -115,7 +115,10 @@ The exact archive URLs are:
 - `https://github.com/mozilla/mozjpeg/archive/refs/tags/v4.1.1.tar.gz`
 The x86_64 pins match picrunch's; the arm64 pins are the wasi-sdk GitHub
 release asset digest and cmake.org's `cmake-3.31.9-SHA-256.txt` entry.
-Both host builds produce the same `cjpeg.wasm` hash above.
+Both host builds produce the same `cjpeg.wasm` hash above (this cross-host
+parity holds for the baseline flags without `-flto`; `wasi-sdk-35` LTO output
+diverges between `x86_64` and `arm64` build hosts — see
+`docs/adr/0005-wazy-wasm-runtime.md`).
 `jpegtran.wasm` is built by the same recipe with the
 `jpegtran-static` target; `.github/workflows/wasm.yml` rebuilds it on
 x86_64 and checks its hash the same way.
