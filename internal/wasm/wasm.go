@@ -11,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
-	"github.com/tetratelabs/wazero/sys"
+	"github.com/samyfodil/wazy"
+	"github.com/samyfodil/wazy/imports/wasi_snapshot_preview1"
+	"github.com/samyfodil/wazy/sys"
 )
 
 //go:embed cjpeg.wasm
@@ -34,30 +36,69 @@ func JpegtranModuleBytes() []byte { return tranEmbedded }
 // Runner holds a compiled module under a guest program name. Safe
 // for concurrent use: each run instantiates a fresh module instance.
 type Runner struct {
-	rt       wazero.Runtime
-	compiled wazero.CompiledModule
+	rt       wazy.Runtime
+	compiled wazy.CompiledModule
+	cache    wazy.CompilationCache
 	prog     string
+}
+
+// defaultCacheDir returns the OS user cache directory for compiled
+// WASM modules (<UserCacheDir>/mozjpeg/wasm-cache).
+func defaultCacheDir() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "mozjpeg", "wasm-cache")
 }
 
 // NewRunner compiles module bytes under prog (the guest program name
 // used for argv0 and in error messages; the injection seam for tests
 // and CI-rebuilt modules; there is no public --wasm CLI flag).
 func NewRunner(module []byte, prog string) (*Runner, error) {
+	return newRunnerWithCacheDir(module, prog, "")
+}
+
+// newRunnerWithCacheDir compiles module bytes under prog, persisting
+// compiled machine code under cacheDir when non-empty. Any cache setup
+// error falls back silently to in-memory compilation so read-only or
+// sandboxed hosts still run.
+func newRunnerWithCacheDir(module []byte, prog, cacheDir string) (*Runner, error) {
 	ctx := context.Background()
-	rt := wazero.NewRuntime(ctx)
+	cfg := wazy.NewRuntimeConfig()
+	var cache wazy.CompilationCache
+	if cacheDir != "" {
+		if c, err := wazy.NewCompilationCacheWithDir(cacheDir); err == nil {
+			cache = c
+			cfg = cfg.WithCompilationCache(c)
+		}
+	}
+	rt := wazy.NewRuntimeWithConfig(ctx, cfg)
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
 		_ = rt.Close(ctx)
+		if cache != nil {
+			_ = cache.Close(ctx)
+		}
 		return nil, fmt.Errorf("instantiate WASI: %w", err)
 	}
 	compiled, err := rt.CompileModule(ctx, module)
 	if err != nil {
 		_ = rt.Close(ctx)
+		if cache != nil {
+			_ = cache.Close(ctx)
+		}
 		return nil, fmt.Errorf("compile %s module: %w", prog, err)
 	}
-	return &Runner{rt: rt, compiled: compiled, prog: prog}, nil
+	return &Runner{rt: rt, compiled: compiled, cache: cache, prog: prog}, nil
 }
 
-func (r *Runner) Close() { _ = r.rt.Close(context.Background()) }
+func (r *Runner) Close() {
+	ctx := context.Background()
+	_ = r.rt.Close(ctx)
+	if r.cache != nil {
+		_ = r.cache.Close(ctx)
+	}
+}
 
 var (
 	defaultOnce sync.Once
@@ -69,12 +110,12 @@ var (
 )
 
 func defaultRunner() (*Runner, error) {
-	defaultOnce.Do(func() { defaultR, defaultErr = NewRunner(embedded, "cjpeg") })
+	defaultOnce.Do(func() { defaultR, defaultErr = newRunnerWithCacheDir(embedded, "cjpeg", defaultCacheDir()) })
 	return defaultR, defaultErr
 }
 
 func defaultTranRunner() (*Runner, error) {
-	tranOnce.Do(func() { tranR, tranErr = NewRunner(tranEmbedded, "jpegtran") })
+	tranOnce.Do(func() { tranR, tranErr = newRunnerWithCacheDir(tranEmbedded, "jpegtran", defaultCacheDir()) })
 	return tranR, tranErr
 }
 
@@ -112,7 +153,7 @@ func (r *Runner) Transform(stdin io.Reader, args ...string) ([]byte, error) {
 func (r *Runner) Run(stdin io.Reader, args ...string) ([]byte, error) {
 	ctx := context.Background()
 	var stdout, stderr bytes.Buffer
-	cfg := wazero.NewModuleConfig().
+	cfg := wazy.NewModuleConfig().
 		WithName("").
 		WithStdin(stdin).
 		WithStdout(&stdout).

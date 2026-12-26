@@ -310,7 +310,7 @@ func TestRunVersion(t *testing.T) {
 	}
 	sum := sha256.Sum256(wasm.ModuleBytes())
 	for _, want := range []string{
-		"mozjpeg", "4.1.1", "1.10.1", hex.EncodeToString(sum[:]),
+		"mozjpeg", "4.1.1", "wazy version", "0.10.0", hex.EncodeToString(sum[:]),
 		runtime.Version(), runtime.GOOS + "/" + runtime.GOARCH,
 	} {
 		if !strings.Contains(string(out), want) {

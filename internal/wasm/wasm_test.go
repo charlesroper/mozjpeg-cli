@@ -6,6 +6,7 @@ import (
 	_ "image/jpeg"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -164,5 +165,68 @@ func TestRunnerAcceptsInjectedJpegtranModuleBytes(t *testing.T) {
 	}
 	if len(out) < 2 || out[0] != 0xFF || out[1] != 0xD8 {
 		t.Fatalf("output does not start with JPEG SOI")
+	}
+}
+
+func TestDiskCompilationCachePopulatesReusesAndFallsBack(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "wasm-cache")
+
+	// First runner populates the disk cache.
+	r1, err := newRunnerWithCacheDir(embedded, "cjpeg", cacheDir)
+	if err != nil {
+		t.Fatalf("first newRunnerWithCacheDir: %v", err)
+	}
+	out1, err := r1.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+	r1.Close()
+	if err != nil {
+		t.Fatalf("first Encode: %v", err)
+	}
+
+	var cacheFiles int
+	if err := filepath.WalkDir(cacheDir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			cacheFiles++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk cache dir: %v", err)
+	}
+	if cacheFiles == 0 {
+		t.Fatalf("expected non-empty disk compilation cache under %s", cacheDir)
+	}
+
+	// Second fresh runner reuses the cached compilation and produces byte-identical output.
+	r2, err := newRunnerWithCacheDir(embedded, "cjpeg", cacheDir)
+	if err != nil {
+		t.Fatalf("second newRunnerWithCacheDir: %v", err)
+	}
+	out2, err := r2.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+	r2.Close()
+	if err != nil {
+		t.Fatalf("second Encode: %v", err)
+	}
+	if !bytes.Equal(out1, out2) {
+		t.Fatalf("cached runner output differs from cold runner output")
+	}
+
+	// Unwritable cache path (regular file instead of dir) falls back silently to in-memory.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r3, err := newRunnerWithCacheDir(embedded, "cjpeg", filepath.Join(blocker, "wasm-cache"))
+	if err != nil {
+		t.Fatalf("fallback newRunnerWithCacheDir: %v", err)
+	}
+	out3, err := r3.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+	r3.Close()
+	if err != nil {
+		t.Fatalf("fallback Encode: %v", err)
+	}
+	if !bytes.Equal(out1, out3) {
+		t.Fatalf("fallback runner output differs from cold runner output")
 	}
 }

@@ -159,18 +159,18 @@ func versionText() string {
 	if v == "" {
 		v = "(devel)"
 	}
-	wazeroVersion := "unknown"
+	wazyVersion := "unknown"
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, dep := range info.Deps {
-			if dep.Path == "github.com/tetratelabs/wazero" {
-				wazeroVersion = dep.Version
+			if dep.Path == "github.com/samyfodil/wazy" {
+				wazyVersion = dep.Version
 			}
 		}
 	}
 	sum := sha256.Sum256(wasm.ModuleBytes())
 	tranSum := sha256.Sum256(wasm.JpegtranModuleBytes())
-	return fmt.Sprintf("mozjpeg %s\nMozJPEG version %s\nwazero version %s\ncjpeg.wasm sha256 %s\njpegtran.wasm sha256 %s\nGo %s\nOS/arch %s/%s\n",
-		v, mozJPEGVersion, wazeroVersion, hex.EncodeToString(sum[:]), hex.EncodeToString(tranSum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("mozjpeg %s\nMozJPEG version %s\nwazy version %s\ncjpeg.wasm sha256 %s\njpegtran.wasm sha256 %s\nGo %s\nOS/arch %s/%s\n",
+		v, mozJPEGVersion, wazyVersion, hex.EncodeToString(sum[:]), hex.EncodeToString(tranSum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
 // cjpegArgs translates validated options to cjpeg switches.
