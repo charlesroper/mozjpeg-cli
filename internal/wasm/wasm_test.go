@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -182,19 +183,19 @@ func TestDiskCompilationCachePopulatesReusesAndFallsBack(t *testing.T) {
 		t.Fatalf("first Encode: %v", err)
 	}
 
-	var cacheFiles int
-	if err := filepath.WalkDir(cacheDir, func(_ string, d os.DirEntry, err error) error {
+	var cacheFilePaths []string
+	if err := filepath.WalkDir(cacheDir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if !d.IsDir() {
-			cacheFiles++
+			cacheFilePaths = append(cacheFilePaths, p)
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("walk cache dir: %v", err)
 	}
-	if cacheFiles == 0 {
+	if len(cacheFilePaths) == 0 {
 		t.Fatalf("expected non-empty disk compilation cache under %s", cacheDir)
 	}
 
@@ -210,6 +211,58 @@ func TestDiskCompilationCachePopulatesReusesAndFallsBack(t *testing.T) {
 	}
 	if !bytes.Equal(out1, out2) {
 		t.Fatalf("cached runner output differs from cold runner output")
+	}
+
+	// Corrupt cache entries fall back silently to in-memory compilation.
+	for _, p := range cacheFilePaths {
+		if err := os.WriteFile(p, []byte("corrupt-cache-entry"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rCorrupt, err := newRunnerWithCacheDir(embedded, "cjpeg", cacheDir)
+	if err != nil {
+		t.Fatalf("corrupt-cache newRunnerWithCacheDir: %v", err)
+	}
+	outCorrupt, err := rCorrupt.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+	rCorrupt.Close()
+	if err != nil {
+		t.Fatalf("corrupt-cache Encode: %v", err)
+	}
+	if !bytes.Equal(out1, outCorrupt) {
+		t.Fatalf("corrupt-cache runner output differs from cold runner output")
+	}
+
+	// Existing read-only cache directory (where NewCompilationCacheWithDir
+	// succeeds but CompileModule cannot write) falls back silently to in-memory.
+	// Root bypasses POSIX 0555 permissions, so skip the chmod sub-check under euid 0.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		roDir := filepath.Join(t.TempDir(), "ro-cache")
+		// Mirror the exact wazy versioned subdirectory created above, emptied and chmod 0555.
+		subRel, err := filepath.Rel(cacheDir, filepath.Dir(cacheFilePaths[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		roSub := filepath.Join(roDir, subRel)
+		if err := os.MkdirAll(roSub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roSub, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(roSub, 0o755) }()
+
+		rRO, err := newRunnerWithCacheDir(embedded, "cjpeg", roDir)
+		if err != nil {
+			t.Fatalf("read-only cache newRunnerWithCacheDir: %v", err)
+		}
+		outRO, err := rRO.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+		rRO.Close()
+		if err != nil {
+			t.Fatalf("read-only cache Encode: %v", err)
+		}
+		if !bytes.Equal(out1, outRO) {
+			t.Fatalf("read-only cache runner output differs from cold runner output")
+		}
 	}
 
 	// Unwritable cache path (regular file instead of dir) falls back silently to in-memory.

@@ -61,8 +61,9 @@ func NewRunner(module []byte, prog string) (*Runner, error) {
 
 // newRunnerWithCacheDir compiles module bytes under prog, persisting
 // compiled machine code under cacheDir when non-empty. Any cache setup
-// error falls back silently to in-memory compilation so read-only or
-// sandboxed hosts still run.
+// or cache-backed compile error (e.g. read-only directory, full disk,
+// or corrupt cache entry) falls back silently to in-memory compilation
+// so read-only or sandboxed hosts still run.
 func newRunnerWithCacheDir(module []byte, prog, cacheDir string) (*Runner, error) {
 	ctx := context.Background()
 	cfg := wazy.NewRuntimeConfig()
@@ -86,6 +87,9 @@ func newRunnerWithCacheDir(module []byte, prog, cacheDir string) (*Runner, error
 		_ = rt.Close(ctx)
 		if cache != nil {
 			_ = cache.Close(ctx)
+			// Retry once without the disk cache so a read-only cache dir,
+			// corrupt entry, or full disk degrades silently to in-memory.
+			return newRunnerWithCacheDir(module, prog, "")
 		}
 		return nil, fmt.Errorf("compile %s module: %w", prog, err)
 	}

@@ -80,12 +80,11 @@ The test is opt-in (`MOZJPEG_BENCHMARK_24MP=1`) because it needs a
 native MozJPEG 4.1.1 binary and takes ~1 minute; `go test ./...`
 skips it.
 
-On GitHub Actions, dispatch the `Benchmark 24MP` workflow
-(`.github/workflows/benchmark.yml`): it builds the same native
-comparator (pinned tarball SHA-256, `WITH_SIMD=OFF`) on an x86_64
-runner and runs this test. The run is informational only, because
-hosted-runner noise makes the ratio unsuitable as a gate; the log
-is published in the run summary and as an artifact.
+On GitHub Actions, `.github/workflows/benchmark.yml` previously ran
+this `Test24MPBenchmarkGate` test on an x86_64 runner (`Benchmark 24MP`);
+it has since been upgraded to the dual-architecture multi-workload
+`Benchmark` workflow recorded in [docs/benchmark-wazy.md](benchmark-wazy.md).
+`Test24MPBenchmarkGate` remains runnable locally via `MOZJPEG_BENCHMARK_24MP=1`.
 
 ### GitHub Actions x86_64 run (2026-12-14)
 

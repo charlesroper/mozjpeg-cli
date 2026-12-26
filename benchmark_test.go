@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/color"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -389,33 +388,40 @@ func checkOrRecordHash(tb testing.TB, key string, data []byte) {
 	}
 }
 
-func benchEnvWithCache(cacheHome string) []string {
+func benchEnvWithCache(cacheRoot string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "XDG_CACHE_HOME=") {
+		upper := strings.ToUpper(kv)
+		if strings.HasPrefix(kv, "XDG_CACHE_HOME=") ||
+			(runtime.GOOS == "darwin" && strings.HasPrefix(kv, "HOME=")) ||
+			(runtime.GOOS == "windows" && strings.HasPrefix(upper, "LOCALAPPDATA=")) {
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "XDG_CACHE_HOME="+cacheHome)
+	// Isolate os.UserCacheDir() across Linux (XDG_CACHE_HOME), macOS ($HOME/Library/Caches),
+	// and Windows (%LocalAppData%).
+	env = append(env, "XDG_CACHE_HOME="+cacheRoot)
+	if runtime.GOOS == "darwin" {
+		_ = os.MkdirAll(filepath.Join(cacheRoot, "Library", "Caches"), 0o755)
+		env = append(env, "HOME="+cacheRoot)
+	}
+	if runtime.GOOS == "windows" {
+		env = append(env, "LocalAppData="+cacheRoot)
+	}
+	return env
 }
 
-func runSubprocessBench(b *testing.B, hashKey string, cold bool, makeArgs func(outPath string) []string) {
-	bin := getBenchBinary(b)
+func runMeasuredCmd(b *testing.B, exe, hashKey string, env []string, resetBeforeIter func(), makeArgs func(outPath string) []string) {
+	b.Helper()
 	root := b.TempDir()
-	cacheHome := os.Getenv(benchEnvCacheDir)
-	if cold || cacheHome == "" {
-		cacheHome = filepath.Join(root, "cache")
-	}
-	if err := os.MkdirAll(cacheHome, 0o755); err != nil {
-		b.Fatal(err)
-	}
-	env := benchEnvWithCache(cacheHome)
 
-	if !cold {
+	if resetBeforeIter == nil {
 		warmOut := filepath.Join(root, "warm.jpg")
-		cmd := exec.Command(bin, makeArgs(warmOut)...)
-		cmd.Env = env
+		cmd := exec.Command(exe, makeArgs(warmOut)...)
+		if env != nil {
+			cmd.Env = env
+		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			b.Fatalf("warmup %s: %v\n%s", hashKey, err, out)
 		}
@@ -425,20 +431,19 @@ func runSubprocessBench(b *testing.B, hashKey string, cold bool, makeArgs func(o
 	var totalCPU time.Duration
 	var maxRSS int64
 	var lastOutBytes int64
-	var verified bool
+	var firstSum [32]byte
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		b.StopTimer()
-		if cold {
-			_ = os.RemoveAll(cacheHome)
-			if err := os.MkdirAll(cacheHome, 0o755); err != nil {
-				b.Fatal(err)
-			}
+		if resetBeforeIter != nil {
+			resetBeforeIter()
 		}
 		outPath := filepath.Join(root, fmt.Sprintf("out-%d.jpg", i))
-		cmd := exec.Command(bin, makeArgs(outPath)...)
-		cmd.Env = env
+		cmd := exec.Command(exe, makeArgs(outPath)...)
+		if env != nil {
+			cmd.Env = env
+		}
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		b.StartTimer()
@@ -456,10 +461,13 @@ func runSubprocessBench(b *testing.B, hashKey string, cold bool, makeArgs func(o
 			b.Fatalf("read output %s: %v", outPath, err)
 		}
 		lastOutBytes = int64(len(data))
-		if !verified {
-			checkOrRecordHash(b, hashKey, data)
-			verified = true
+		sum := sha256.Sum256(data)
+		if i == 0 {
+			firstSum = sum
+		} else if sum != firstSum {
+			b.Fatalf("non-deterministic output for %s on iter %d: got %x, want %x", hashKey, i, sum, firstSum)
 		}
+		checkOrRecordHash(b, hashKey, data)
 		_ = os.Remove(outPath)
 	}
 	b.ReportMetric(float64(totalCPU.Nanoseconds())/float64(b.N), "cpu-ns/op")
@@ -469,57 +477,39 @@ func runSubprocessBench(b *testing.B, hashKey string, cold bool, makeArgs func(o
 	b.ReportMetric(float64(lastOutBytes), "out-bytes")
 }
 
+func runSubprocessBench(b *testing.B, hashKey string, cold bool, makeArgs func(outPath string) []string) {
+	bin := getBenchBinary(b)
+	cacheHome := os.Getenv(benchEnvCacheDir)
+	if cold || cacheHome == "" {
+		cacheHome = filepath.Join(b.TempDir(), "cache")
+	}
+	if err := os.MkdirAll(cacheHome, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	env := benchEnvWithCache(cacheHome)
+	var reset func()
+	if cold {
+		reset = func() {
+			_ = os.RemoveAll(cacheHome)
+			if err := os.MkdirAll(cacheHome, 0o755); err != nil {
+				b.Fatal(err)
+			}
+			if runtime.GOOS == "darwin" {
+				if err := os.MkdirAll(filepath.Join(cacheHome, "Library", "Caches"), 0o755); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	}
+	runMeasuredCmd(b, bin, hashKey, env, reset, makeArgs)
+}
+
 func runNativeToolBench(b *testing.B, envVar, hashKey string, makeArgs func(outPath string) []string) {
 	tool := os.Getenv(envVar)
 	if tool == "" {
 		b.Skipf("%s not set", envVar)
 	}
-	root := b.TempDir()
-	// Warm page cache once.
-	warmOut := filepath.Join(root, "warm.jpg")
-	if out, err := exec.Command(tool, makeArgs(warmOut)...).CombinedOutput(); err != nil {
-		b.Fatalf("native warmup %s: %v\n%s", hashKey, err, out)
-	}
-	_ = os.Remove(warmOut)
-
-	var totalCPU time.Duration
-	var maxRSS int64
-	var lastOutBytes int64
-	var verified bool
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		b.StopTimer()
-		outPath := filepath.Join(root, fmt.Sprintf("out-%d.jpg", i))
-		cmd := exec.Command(tool, makeArgs(outPath)...)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		b.StartTimer()
-		err := cmd.Run()
-		b.StopTimer()
-		if err != nil {
-			b.Fatalf("native %s: %v\nstderr: %s", hashKey, err, stderr.String())
-		}
-		totalCPU += cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
-		if rss := peakRSSBytes(cmd.ProcessState); rss > maxRSS {
-			maxRSS = rss
-		}
-		data, err := os.ReadFile(outPath)
-		if err != nil {
-			b.Fatalf("read native output %s: %v", outPath, err)
-		}
-		lastOutBytes = int64(len(data))
-		if !verified {
-			checkOrRecordHash(b, hashKey, data)
-			verified = true
-		}
-		_ = os.Remove(outPath)
-	}
-	b.ReportMetric(float64(totalCPU.Nanoseconds())/float64(b.N), "cpu-ns/op")
-	if maxRSS > 0 {
-		b.ReportMetric(float64(maxRSS), "peak-rss-bytes")
-	}
-	b.ReportMetric(float64(lastOutBytes), "out-bytes")
+	runMeasuredCmd(b, tool, hashKey, nil, nil, makeArgs)
 }
 
 // Tier 1: CLI startup (cold vs warm compilation cache).
@@ -613,6 +603,3 @@ func BenchmarkNativeTranRotate90_3MP(b *testing.B) {
 		return []string{"-copy", "all", "-rotate", "90", "-outfile", out, fix.photo3MPJPG}
 	})
 }
-
-// Keep colour import referenced when fixtures evolve.
-var _ = color.NRGBA{}

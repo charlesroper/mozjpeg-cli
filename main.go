@@ -934,45 +934,9 @@ func flattenToPNM(img image.Image, bg [3]byte) []byte {
 			}
 		}
 	case *image.NRGBA:
-		di := 0
-		for y := b.Min.Y; y < b.Max.Y; y++ {
-			si := src.PixOffset(b.Min.X, y)
-			row := src.Pix[si : si+w*4]
-			for x := 0; x < len(row); x += 4 {
-				a := row[x+3]
-				if a == 255 {
-					dst[di], dst[di+1], dst[di+2] = row[x], row[x+1], row[x+2]
-				} else if a == 0 {
-					dst[di], dst[di+1], dst[di+2] = bg[0], bg[1], bg[2]
-				} else {
-					r, g, bl, a16 := color.NRGBA{R: row[x], G: row[x+1], B: row[x+2], A: a}.RGBA()
-					dst[di] = flattenChannel(uint16((r*0xffff)/a16), a16, bgR)
-					dst[di+1] = flattenChannel(uint16((g*0xffff)/a16), a16, bgG)
-					dst[di+2] = flattenChannel(uint16((bl*0xffff)/a16), a16, bgB)
-				}
-				di += 3
-			}
-		}
+		flattenRGBA8(dst, src.Pix, src.Stride, b.Min.X-src.Rect.Min.X, b.Min.Y-src.Rect.Min.Y, w, h, bg, false)
 	case *image.RGBA:
-		di := 0
-		for y := b.Min.Y; y < b.Max.Y; y++ {
-			si := src.PixOffset(b.Min.X, y)
-			row := src.Pix[si : si+w*4]
-			for x := 0; x < len(row); x += 4 {
-				a := row[x+3]
-				if a == 255 {
-					dst[di], dst[di+1], dst[di+2] = row[x], row[x+1], row[x+2]
-				} else if a == 0 {
-					dst[di], dst[di+1], dst[di+2] = bg[0], bg[1], bg[2]
-				} else {
-					r, g, bl, a16 := color.RGBA{R: row[x], G: row[x+1], B: row[x+2], A: a}.RGBA()
-					dst[di] = flattenChannel(uint16((r*0xffff)/a16), a16, bgR)
-					dst[di+1] = flattenChannel(uint16((g*0xffff)/a16), a16, bgG)
-					dst[di+2] = flattenChannel(uint16((bl*0xffff)/a16), a16, bgB)
-				}
-				di += 3
-			}
-		}
+		flattenRGBA8(dst, src.Pix, src.Stride, b.Min.X-src.Rect.Min.X, b.Min.Y-src.Rect.Min.Y, w, h, bg, true)
 	case *image.Paletted:
 		pal := make([][3]byte, len(src.Palette))
 		for i, pc := range src.Palette {
@@ -1012,6 +976,36 @@ func flattenToPNM(img image.Image, bg [3]byte) []byte {
 		}
 	}
 	return out
+}
+
+// flattenRGBA8 flattens an 8-bit 4-channel RGBA (premul=true) or NRGBA
+// (premul=false) pixel buffer onto bg into dst (3 bytes per pixel).
+func flattenRGBA8(dst, pix []byte, stride, offX, offY, w, h int, bg [3]byte, premul bool) {
+	bgR, bgG, bgB := uint32(bg[0]), uint32(bg[1]), uint32(bg[2])
+	di := 0
+	for y := 0; y < h; y++ {
+		si := (offY+y)*stride + offX*4
+		row := pix[si : si+w*4]
+		for x := 0; x < len(row); x += 4 {
+			a := row[x+3]
+			if a == 255 {
+				dst[di], dst[di+1], dst[di+2] = row[x], row[x+1], row[x+2]
+			} else if a == 0 {
+				dst[di], dst[di+1], dst[di+2] = bg[0], bg[1], bg[2]
+			} else {
+				var r, g, bl, a16 uint32
+				if premul {
+					r, g, bl, a16 = color.RGBA{R: row[x], G: row[x+1], B: row[x+2], A: a}.RGBA()
+				} else {
+					r, g, bl, a16 = color.NRGBA{R: row[x], G: row[x+1], B: row[x+2], A: a}.RGBA()
+				}
+				dst[di] = flattenChannel(uint16((r*0xffff)/a16), a16, bgR)
+				dst[di+1] = flattenChannel(uint16((g*0xffff)/a16), a16, bgG)
+				dst[di+2] = flattenChannel(uint16((bl*0xffff)/a16), a16, bgB)
+			}
+			di += 3
+		}
+	}
 }
 
 // flattenChannel composites one non-premultiplied 16-bit channel

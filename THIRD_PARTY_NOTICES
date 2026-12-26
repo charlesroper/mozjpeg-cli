@@ -416,7 +416,7 @@ Source: https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wa
 Source archive SHA-256 (x86_64): 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72
 
 Licensed under the Apache License, Version 2.0 with LLVM Exceptions
-(the Apache-2.0 text is reproduced in the wazero section above). The
+(the Apache-2.0 text is reproduced in the wazy section above). The
 LLVM Exception follows.
 
 --- LLVM Exceptions to the Apache 2.0 License ----

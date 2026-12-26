@@ -92,7 +92,7 @@ cmd/mozjpeg/main.go        flag parsing and process exit
 internal/cli/              usage, validation, output naming
 internal/encode/           decode, PPM staging, wasm invocation
 internal/jpegmeta/         APP segment copy, orientation, ICC handling
-internal/wasm/             embedded wasm modules and wazero runner
+internal/wasm/             embedded wasm modules and wazy runner
 testdata/                  small image fixtures
 ```
 
