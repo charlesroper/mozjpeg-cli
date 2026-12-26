@@ -21,12 +21,12 @@ Smaller, sharper JPEGs with Mozilla's MozJPEG – in one standalone executable f
 
 [MozJPEG](https://github.com/mozilla/mozjpeg) is Mozilla's JPEG encoder. It produces smaller web JPEGs than standard JPEG encoders at the same visual quality, but installing it normally means compiling C code or tracking down platform-specific libraries.
 
-`mozjpeg-cli` ships MozJPEG's encoder (`cjpeg`) and lossless transform tool (`jpegtran`) inside one self-contained executable. Download the binary for your system and run it – no C compiler, shared library or external runtime is required. This is an unofficial project and is not affiliated with Mozilla or upstream MozJPEG.
+`mozjpeg-cli` ships MozJPEG's encoder (`cjpeg`) and lossless transform tool (`jpegtran`) inside one self-contained `mozjpeg` executable. Download the binary for your system and run it – no C compiler, shared library or external runtime is required. This is an unofficial project and is not affiliated with Mozilla or upstream MozJPEG.
 
 > [!TIP]
 > **Need more than a single-file JPEG tool?** For a full-featured image optimiser that handles whole folders, multiple formats (PNG, JPEG, GIF, ICO and SVG) and modern WebP and AVIF variants, use [picrunch](https://github.com/charlesroper/picrunch).
 
-## What `mozjpeg` does
+## What `mozjpeg-cli` does
 
 | Mode | Command | Accepted inputs | What it does | Default output |
 | --- | --- | --- | --- | --- |
@@ -63,9 +63,9 @@ mozjpeg tran --rotate 90 --strip -o upright.jpg phone.jpg
 
 ## Why WebAssembly (and when to use native MozJPEG instead)
 
-Native MozJPEG is a C program that needs a separate build for each operating system and CPU. `mozjpeg` compiles MozJPEG `4.1.1` (`cjpeg` and `jpegtran`) to WebAssembly, embeds both modules in the Go binary and runs them inside the process with [`wazy`](https://github.com/samyfodil/wazy). Every platform runs the exact same encoder code and produces identical output bytes.
+Native MozJPEG is a C program that needs a separate build for each operating system and CPU. `mozjpeg-cli` compiles MozJPEG `4.1.1` (`cjpeg` and `jpegtran`) to WebAssembly, embeds both modules in the Go binary and runs them inside the process with [`wazy`](https://github.com/samyfodil/wazy). Every platform runs the exact same encoder code and produces identical output bytes.
 
-The trade-off is speed. On a 24-megapixel image, encoding through WebAssembly takes `1.72x`–`1.92x` as long as native `cjpeg` (`WITH_SIMD=OFF`), and lossless transforms take `1.41x`–`1.49x`. Use `mozjpeg` when one portable download and reproducible output matter most. Use native MozJPEG when raw speed on large batches matters most.
+The trade-off is speed. On a 24-megapixel image, encoding through WebAssembly takes `1.72x`–`1.92x` as long as native `cjpeg` (`WITH_SIMD=OFF`), and lossless transforms take `1.41x`–`1.49x`. Use `mozjpeg-cli` (WebAssembly) when one portable download and reproducible output matter most. Use native MozJPEG when raw speed on large batches matters most.
 
 ## Install
 
@@ -281,7 +281,7 @@ Common transform tasks:
 
 ## Performance
 
-On first run, `mozjpeg` compiles its embedded WebAssembly modules with `wazy` and saves the compiled code under `<os.UserCacheDir()>/mozjpeg/wasm-cache` (falling back silently to memory if that folder is unavailable). Later runs reuse the cache and skip recompilation.
+On first run, `mozjpeg-cli` compiles its embedded WebAssembly modules with `wazy` and saves the compiled code under `<os.UserCacheDir()>/mozjpeg/wasm-cache` (falling back silently to memory if that folder is unavailable). Later runs reuse the cache and skip recompilation.
 
 Measured on GitHub Actions Linux runners (`amd64` and `arm64`) over six interleaved rounds with identical SHA-256 output across every run:
 
@@ -297,10 +297,10 @@ Compared with `v0.2.0` (`wazero`), overall run time (geometric mean across all w
 
 Run `51924927006` (`ubuntu-24.04` Xeon 6973P-C and `ubuntu-24.04-arm`, headless with no screen, `p = 0.002`, native comparator MozJPEG `4.1.1` built with `WITH_SIMD=OFF`). Read [the full dual-architecture benchmark report](docs/benchmark-wazy.md) for every per-sample timing, memory measurement and isolated experiment, or [the historical `wazero` 24MP report](docs/benchmark-24mp.md).
 
-## What `mozjpeg` does not do
+## What `mozjpeg-cli` does not do
 
 - **No other image formats:** WebP, AVIF, BMP, TIFF and HEIC inputs are rejected.
-- **No batch directories, resizing or quality search:** `mozjpeg` processes one image per invocation. For whole folders, more image formats or WebP and AVIF variants, use [picrunch](https://github.com/charlesroper/picrunch).
+- **No batch directories, resizing or quality search:** `mozjpeg-cli` processes one image per invocation. For whole folders, more image formats or WebP and AVIF variants, use [picrunch](https://github.com/charlesroper/picrunch).
 - **No CMYK encoding or colour-space conversion:** CMYK JPEGs work in `tran` mode only.
 - **No inputs above 100 megapixels:** rejected before decoding to keep memory use bounded.
 - **No code signing yet:** release binaries are checksummed but not signed or notarised.
