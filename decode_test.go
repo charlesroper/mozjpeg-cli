@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -466,6 +467,107 @@ func TestRunPNGFileRegardlessOfExtension(t *testing.T) {
 			}
 			if w, h := decodeDims(t, data); w != 5 || h != 3 {
 				t.Fatalf("dimensions = %dx%d, want 5x3", w, h)
+			}
+		})
+	}
+}
+
+func flattenToPNMReference(img image.Image, bg [3]byte) []byte {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	_, isGray := img.(*image.Gray)
+	_, isGray16 := img.(*image.Gray16)
+	grayOnly := isGray || isGray16
+	channels, magic := 3, "P6"
+	if grayOnly {
+		channels, magic = 1, "P5"
+	}
+	header := fmt.Sprintf("%s\n%d %d\n255\n", magic, w, h)
+	var buf bytes.Buffer
+	buf.Grow(len(header) + w*h*channels)
+	buf.WriteString(header)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := color.NRGBA64Model.Convert(img.At(x, y)).(color.NRGBA64)
+			a := uint32(c.A)
+			if grayOnly {
+				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0])))
+			} else {
+				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0])))
+				buf.WriteByte(flattenChannel(c.G, a, uint32(bg[1])))
+				buf.WriteByte(flattenChannel(c.B, a, uint32(bg[2])))
+			}
+		}
+	}
+	return buf.Bytes()
+}
+
+func TestFlattenToPNMMatchesReference(t *testing.T) {
+	bg := [3]byte{0x12, 0x80, 0xef}
+
+	nrgba := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	rgba := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	gray := image.NewGray(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			a := uint8((y*16 + x))
+			r := uint8((x * 17) & 0xff)
+			g := uint8((y * 19) & 0xff)
+			b := uint8(((x + y) * 13) & 0xff)
+			nrgba.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: a})
+			// Premultiply for valid RGBA.
+			pr := uint8(uint16(r) * uint16(a) / 255)
+			pg := uint8(uint16(g) * uint16(a) / 255)
+			pb := uint8(uint16(b) * uint16(a) / 255)
+			rgba.SetRGBA(x, y, color.RGBA{R: pr, G: pg, B: pb, A: a})
+			gray.SetGray(x, y, color.Gray{Y: a})
+		}
+	}
+
+	pal := color.Palette{
+		color.NRGBA{R: 0, G: 0, B: 0, A: 0},
+		color.NRGBA{R: 255, G: 10, B: 20, A: 128},
+		color.NRGBA{R: 30, G: 200, B: 90, A: 255},
+	}
+	palImg := image.NewPaletted(image.Rect(0, 0, 9, 7), pal)
+	for y := 0; y < 7; y++ {
+		for x := 0; x < 9; x++ {
+			palImg.SetColorIndex(x, y, uint8((x+y)%len(pal)))
+		}
+	}
+
+	makeYCbCr := func(rect image.Rectangle, sr image.YCbCrSubsampleRatio) *image.YCbCr {
+		img := image.NewYCbCr(rect, sr)
+		for i := range img.Y {
+			img.Y[i] = byte((i*37 + 11) & 0xff)
+		}
+		for i := range img.Cb {
+			img.Cb[i] = byte((i*53 + 29) & 0xff)
+			img.Cr[i] = byte((i*71 + 43) & 0xff)
+		}
+		return img
+	}
+
+	cases := map[string]image.Image{
+		"NRGBA":         nrgba,
+		"NRGBA-sub":     nrgba.SubImage(image.Rect(3, 5, 13, 14)),
+		"RGBA":          rgba,
+		"RGBA-sub":      rgba.SubImage(image.Rect(2, 3, 11, 15)),
+		"Gray":          gray,
+		"Gray-sub":      gray.SubImage(image.Rect(1, 2, 10, 12)),
+		"Paletted":      palImg,
+		"YCbCr-420":     makeYCbCr(image.Rect(0, 0, 15, 13), image.YCbCrSubsampleRatio420),
+		"YCbCr-422":     makeYCbCr(image.Rect(0, 0, 15, 13), image.YCbCrSubsampleRatio422),
+		"YCbCr-444":     makeYCbCr(image.Rect(0, 0, 15, 13), image.YCbCrSubsampleRatio444),
+		"YCbCr-440":     makeYCbCr(image.Rect(0, 0, 15, 13), image.YCbCrSubsampleRatio440),
+		"YCbCr-420-sub": makeYCbCr(image.Rect(3, 5, 16, 17), image.YCbCrSubsampleRatio420),
+	}
+	for name, img := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := flattenToPNM(img, bg)
+			want := flattenToPNMReference(img, bg)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("flattenToPNM(%s) differs from reference (got %d bytes, want %d bytes)", name, len(got), len(want))
 			}
 		})
 	}
