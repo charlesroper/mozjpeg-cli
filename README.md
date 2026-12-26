@@ -26,10 +26,11 @@ You need no native library and no runtime install. A `go install` build
 needs no `cgo`. The same encoder bytes run everywhere, so output is
 identical on every platform (see Performance).
 
-The trade-off is speed. Encoding through WebAssembly took about three
-times as long as native `cjpeg` in the 24 MP tests. Use this tool when one
+The trade-off is speed. Encoding through WebAssembly took under twice as
+long as native `cjpeg` (`WITH_SIMD=OFF`) in the 24 MP tests (1.72x–1.92x),
+and lossless `tran` transforms took 1.41x–1.49x. Use this tool when one
 download matters more than encode speed. Use a native MozJPEG build when
-speed matters more, for example for large numbers of images.
+maximum throughput matters, for example for large numbers of images.
 
 ## Install
 
@@ -124,7 +125,7 @@ is always JPEG. Flags may appear before or after the input path. Run
 | `--background` | `#ffffff` | Colour (`#rrggbb`) used to flatten transparency. |
 | `--strip` | off | Drop all metadata. EXIF orientation is applied to the pixels first. |
 | `--force` | off | Overwrite an existing output file or the input file. |
-| `--version` | | Print the tool, MozJPEG, wazero and Go versions, the `cjpeg.wasm` and `jpegtran.wasm` SHA-256 hashes and the OS/arch, then exit. |
+| `--version` | | Print the tool, MozJPEG, wazy and Go versions, the `cjpeg.wasm` and `jpegtran.wasm` SHA-256 hashes and the OS/arch, then exit. |
 | `-h`, `--help` | | Print usage, then exit. |
 
 ### Behaviour
@@ -217,17 +218,30 @@ subsampling. These defaults suit photographic web images. Pass
 
 ## Performance
 
-The release gate measured a 24 MP encode (6000x4000, quality 85) against
-native `cjpeg` 4.1.1 built without SIMD. In one idle run the minimum times
-were 10.52s (WebAssembly) and 3.58s (native), a ratio of 2.94x. The other
-idle run gave 3.58x because of one outlier native sample. The median ratio
-across all six pairs was about 3.1x.
+With the `wazy` runtime, persistent on-disk compilation caching (stored under
+`<os.UserCacheDir()>/mozjpeg/wasm-cache`, falling back silently to in-memory
+compilation if unavailable) and fast pixel-flattening paths, dual-architecture
+interleaved benchmarks on hosted GitHub Actions runners (`ubuntu-24.04`
+`amd64`, Xeon 6973P-C; `ubuntu-24.04-arm` `arm64`; headless, six rounds,
+`p = 0.002`) measured:
 
-The device was a particularly weak Galaxy A16 (linux/arm64) under
-Termux/proot, so these figures are a floor case. Screen state was not
-recorded. Both paths produced byte-identical output. See
-[docs/benchmark-24mp.md](docs/benchmark-24mp.md) for the conditions and
-per-sample data.
+- **24 MP PPM encode (`-q 85`, vs native MozJPEG 4.1.1 `WITH_SIMD=OFF`):**
+  1.767s vs 0.918s on `amd64` (**1.92x**), and 1.844s vs 1.071s on `arm64`
+  (**1.72x**).
+- **3 MP `tran` transforms (vs native `jpegtran` 4.1.1):** 550.5ms vs 383.8ms
+  (`--progressive`, **1.43x**) and 604.7ms vs 429.3ms (`--rotate 90`,
+  **1.41x**) on `amd64`; 541.3ms (**1.49x**) and 591.6ms (**1.48x**) on
+  `arm64`.
+- **Warm small-image CLI startup (256x256):** 27.5ms encode / 22.5ms `tran`
+  on `amd64`, and 27.7ms / 21.9ms on `arm64` (84–87% faster than `v0.2.0`).
+- **Overall speedup vs `v0.2.0` (`wazero`):** 62.9% lower wall-time geomean
+  on `amd64` and 66.4% lower on `arm64`, with ~49% lower peak RSS and
+  byte-identical output across every workload.
+
+See [docs/benchmark-wazy.md](docs/benchmark-wazy.md) for full conditions,
+per-lever experiment results and every sample, and
+[docs/benchmark-24mp.md](docs/benchmark-24mp.md) for the historical
+`wazero` baseline.
 
 ## Known limitations
 
@@ -259,7 +273,7 @@ the binary and runs it as a subprocess (`TestBinarySmoke` in
 CI runs the suite, `go vet ./...` and a `gofmt` check on Linux, macOS and
 Windows. It fuzzes the metadata parsers on Linux.
 
-If an intentional MozJPEG or wazero upgrade changes the encoder output,
+If an intentional MozJPEG or wazy upgrade changes the encoder output,
 run this command to regenerate the golden hash:
 
 ```bash

@@ -6,6 +6,8 @@ import (
 	_ "image/jpeg"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -164,5 +166,131 @@ func TestRunnerAcceptsInjectedJpegtranModuleBytes(t *testing.T) {
 	}
 	if len(out) < 2 || out[0] != 0xFF || out[1] != 0xD8 {
 		t.Fatalf("output does not start with JPEG SOI")
+	}
+}
+
+func TestDiskCompilationCachePopulatesReusesAndFallsBack(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "wasm-cache")
+
+	// First runner populates the disk cache.
+	r1, err := newRunnerWithCacheDir(embedded, "cjpeg", cacheDir)
+	if err != nil {
+		t.Fatalf("first newRunnerWithCacheDir: %v", err)
+	}
+	out1, err := r1.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+	r1.Close()
+	if err != nil {
+		t.Fatalf("first Encode: %v", err)
+	}
+
+	var cacheFilePaths []string
+	if err := filepath.WalkDir(cacheDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			cacheFilePaths = append(cacheFilePaths, p)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk cache dir: %v", err)
+	}
+	if len(cacheFilePaths) == 0 {
+		t.Fatalf("expected non-empty disk compilation cache under %s", cacheDir)
+	}
+
+	// Second fresh runner reuses the cached compilation and produces byte-identical output.
+	r2, err := newRunnerWithCacheDir(embedded, "cjpeg", cacheDir)
+	if err != nil {
+		t.Fatalf("second newRunnerWithCacheDir: %v", err)
+	}
+	out2, err := r2.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+	r2.Close()
+	if err != nil {
+		t.Fatalf("second Encode: %v", err)
+	}
+	if !bytes.Equal(out1, out2) {
+		t.Fatalf("cached runner output differs from cold runner output")
+	}
+
+	// Corrupt cache entries fall back silently to in-memory compilation.
+	// Mirror the versioned cache layout in a fresh directory because wazy
+	// mmaps cache entries on Windows (where overwriting an open mapping fails).
+	corruptDir := filepath.Join(t.TempDir(), "corrupt-cache")
+	for _, p := range cacheFilePaths {
+		rel, err := filepath.Rel(cacheDir, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(corruptDir, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("corrupt-cache-entry"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rCorrupt, err := newRunnerWithCacheDir(embedded, "cjpeg", corruptDir)
+	if err != nil {
+		t.Fatalf("corrupt-cache newRunnerWithCacheDir: %v", err)
+	}
+	outCorrupt, err := rCorrupt.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+	rCorrupt.Close()
+	if err != nil {
+		t.Fatalf("corrupt-cache Encode: %v", err)
+	}
+	if !bytes.Equal(out1, outCorrupt) {
+		t.Fatalf("corrupt-cache runner output differs from cold runner output")
+	}
+
+	// Existing read-only cache directory (where NewCompilationCacheWithDir
+	// succeeds but CompileModule cannot write) falls back silently to in-memory.
+	// Root bypasses POSIX 0555 permissions, so skip the chmod sub-check under euid 0.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		roDir := filepath.Join(t.TempDir(), "ro-cache")
+		// Mirror the exact wazy versioned subdirectory created above, emptied and chmod 0555.
+		subRel, err := filepath.Rel(cacheDir, filepath.Dir(cacheFilePaths[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		roSub := filepath.Join(roDir, subRel)
+		if err := os.MkdirAll(roSub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roSub, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(roSub, 0o755) }()
+
+		rRO, err := newRunnerWithCacheDir(embedded, "cjpeg", roDir)
+		if err != nil {
+			t.Fatalf("read-only cache newRunnerWithCacheDir: %v", err)
+		}
+		outRO, err := rRO.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+		rRO.Close()
+		if err != nil {
+			t.Fatalf("read-only cache Encode: %v", err)
+		}
+		if !bytes.Equal(out1, outRO) {
+			t.Fatalf("read-only cache runner output differs from cold runner output")
+		}
+	}
+
+	// Unwritable cache path (regular file instead of dir) falls back silently to in-memory.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r3, err := newRunnerWithCacheDir(embedded, "cjpeg", filepath.Join(blocker, "wasm-cache"))
+	if err != nil {
+		t.Fatalf("fallback newRunnerWithCacheDir: %v", err)
+	}
+	out3, err := r3.Encode(onlyReader{bytes.NewReader(ppmP6(4, 2))}, "-quality", "85")
+	r3.Close()
+	if err != nil {
+		t.Fatalf("fallback Encode: %v", err)
+	}
+	if !bytes.Equal(out1, out3) {
+		t.Fatalf("fallback runner output differs from cold runner output")
 	}
 }

@@ -12,7 +12,7 @@ import (
 )
 
 // updateGolden regenerates the golden hashes in testdata/. Use it
-// only for intentional MozJPEG/wazero upgrades that change output
+// only for intentional MozJPEG/wazy upgrades that change output
 // bytes:
 //
 //	go test -run TestGolden -update .
@@ -47,7 +47,7 @@ func TestGolden32x32Q85(t *testing.T) {
 	}
 	want := strings.TrimSpace(string(data))
 	if got != want {
-		t.Fatalf("golden SHA-256 mismatch:\n got %s\nwant %s\noutput changed; if this MozJPEG/wazero change is intentional, regenerate with: go test -run TestGolden32x32Q85 -update .", got, want)
+		t.Fatalf("golden SHA-256 mismatch:\n got %s\nwant %s\noutput changed; if this MozJPEG/wazy change is intentional, regenerate with: go test -run TestGolden32x32Q85 -update .", got, want)
 	}
 }
 
@@ -86,6 +86,6 @@ func TestGoldenTranProgressive(t *testing.T) {
 	}
 	want := strings.TrimSpace(string(data))
 	if got != want {
-		t.Fatalf("golden SHA-256 mismatch:\n got %s\nwant %s\ntran output changed; if this MozJPEG/wazero change is intentional, regenerate with: go test -run TestGoldenTranProgressive -update .", got, want)
+		t.Fatalf("golden SHA-256 mismatch:\n got %s\nwant %s\ntran output changed; if this MozJPEG/wazy change is intentional, regenerate with: go test -run TestGoldenTranProgressive -update .", got, want)
 	}
 }

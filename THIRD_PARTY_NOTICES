@@ -3,12 +3,11 @@ mozjpeg-cli third-party notices
 
 mozjpeg-cli embeds third-party software. The two kinds are:
 
-- `cjpeg.wasm`, the MozJPEG `cjpeg` encoder compiled to WebAssembly
-  with wasi-sdk (which statically links wasi-libc) and run inside
-  the process by wazero. The committed module's SHA-256 is
-  `5f1af946929990d4ac800667287f757b7ddfb0ee5e6b7930b7544fb4125a9af6`;
-  see `internal/wasm/README.md` for provenance and rebuild steps.
-- Go module dependencies: wazero and pflag.
+- `cjpeg.wasm` and `jpegtran.wasm`, the MozJPEG `cjpeg` encoder and
+  `jpegtran` lossless transformer compiled to WebAssembly with wasi-sdk
+  (which statically links wasi-libc) and run inside the process by wazy.
+  See `internal/wasm/README.md` for hashes, provenance and rebuild steps.
+- Go module dependencies: wazy, golang.org/x/sys and pflag.
 
 Each component below lists its version and upstream source, followed
 by its licence text.
@@ -120,11 +119,11 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 
-wazero
-------
+wazy
+----
 
-Version: v1.10.1 (Go module github.com/tetratelabs/wazero)
-Source: https://github.com/tetratelabs/wazero
+Version: v0.10.0 (Go module github.com/samyfodil/wazy, derived from wazero)
+Source: https://github.com/samyfodil/wazy
 
 Licensed under the Apache License, Version 2.0. The licence text
 follows; the same Apache-2.0 text applies to wasi-sdk below, which
@@ -333,6 +332,43 @@ Apache License
    limitations under the License.
 
 
+golang.org/x/sys
+----------------
+
+Version: v0.44.0 (Go module golang.org/x/sys, indirect dependency of wazy)
+Source: https://cs.opensource.google/go/x/sys
+
+Licensed under the 3-clause BSD License. The licence text follows.
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
 pflag
 -----
 
@@ -380,7 +416,7 @@ Source: https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wa
 Source archive SHA-256 (x86_64): 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72
 
 Licensed under the Apache License, Version 2.0 with LLVM Exceptions
-(the Apache-2.0 text is reproduced in the wazero section above). The
+(the Apache-2.0 text is reproduced in the wazy section above). The
 LLVM Exception follows.
 
 --- LLVM Exceptions to the Apache 2.0 License ----

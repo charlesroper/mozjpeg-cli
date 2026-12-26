@@ -159,18 +159,18 @@ func versionText() string {
 	if v == "" {
 		v = "(devel)"
 	}
-	wazeroVersion := "unknown"
+	wazyVersion := "unknown"
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, dep := range info.Deps {
-			if dep.Path == "github.com/tetratelabs/wazero" {
-				wazeroVersion = dep.Version
+			if dep.Path == "github.com/samyfodil/wazy" {
+				wazyVersion = dep.Version
 			}
 		}
 	}
 	sum := sha256.Sum256(wasm.ModuleBytes())
 	tranSum := sha256.Sum256(wasm.JpegtranModuleBytes())
-	return fmt.Sprintf("mozjpeg %s\nMozJPEG version %s\nwazero version %s\ncjpeg.wasm sha256 %s\njpegtran.wasm sha256 %s\nGo %s\nOS/arch %s/%s\n",
-		v, mozJPEGVersion, wazeroVersion, hex.EncodeToString(sum[:]), hex.EncodeToString(tranSum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("mozjpeg %s\nMozJPEG version %s\nwazy version %s\ncjpeg.wasm sha256 %s\njpegtran.wasm sha256 %s\nGo %s\nOS/arch %s/%s\n",
+		v, mozJPEGVersion, wazyVersion, hex.EncodeToString(sum[:]), hex.EncodeToString(tranSum[:]), runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
 // cjpegArgs translates validated options to cjpeg switches.
@@ -885,23 +885,127 @@ func flattenToPNM(img image.Image, bg [3]byte) []byte {
 		channels, magic = 1, "P5"
 	}
 	header := fmt.Sprintf("%s\n%d %d\n255\n", magic, w, h)
-	var buf bytes.Buffer
-	buf.Grow(len(header) + w*h*channels)
-	buf.WriteString(header)
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			c := color.NRGBA64Model.Convert(img.At(x, y)).(color.NRGBA64)
-			a := uint32(c.A)
-			if grayOnly {
-				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0])))
+	out := make([]byte, len(header)+w*h*channels)
+	copy(out, header)
+	dst := out[len(header):]
+
+	bgR, bgG, bgB := uint32(bg[0]), uint32(bg[1]), uint32(bg[2])
+	switch src := img.(type) {
+	case *image.Gray:
+		for y := 0; y < h; y++ {
+			off := src.PixOffset(b.Min.X, b.Min.Y+y)
+			copy(dst[y*w:y*w+w], src.Pix[off:off+w])
+		}
+	case *image.YCbCr:
+		di := 0
+		zeroOrigin := src.Rect.Min.X == 0 && src.Rect.Min.Y == 0 && b.Min.X == 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			yRow := src.Y[src.YOffset(b.Min.X, y):]
+			if zeroOrigin && (src.SubsampleRatio == image.YCbCrSubsampleRatio420 || src.SubsampleRatio == image.YCbCrSubsampleRatio422) {
+				ci := src.COffset(0, y)
+				cbRow, crRow := src.Cb[ci:], src.Cr[ci:]
+				for x := 0; x < w; x++ {
+					cx := x >> 1
+					r, g, bl, _ := color.YCbCr{Y: yRow[x], Cb: cbRow[cx], Cr: crRow[cx]}.RGBA()
+					dst[di] = byte((r + 128) / 257)
+					dst[di+1] = byte((g + 128) / 257)
+					dst[di+2] = byte((bl + 128) / 257)
+					di += 3
+				}
+			} else if src.SubsampleRatio == image.YCbCrSubsampleRatio444 {
+				ci := src.COffset(b.Min.X, y)
+				cbRow, crRow := src.Cb[ci:], src.Cr[ci:]
+				for x := 0; x < w; x++ {
+					r, g, bl, _ := color.YCbCr{Y: yRow[x], Cb: cbRow[x], Cr: crRow[x]}.RGBA()
+					dst[di] = byte((r + 128) / 257)
+					dst[di+1] = byte((g + 128) / 257)
+					dst[di+2] = byte((bl + 128) / 257)
+					di += 3
+				}
 			} else {
-				buf.WriteByte(flattenChannel(c.R, a, uint32(bg[0])))
-				buf.WriteByte(flattenChannel(c.G, a, uint32(bg[1])))
-				buf.WriteByte(flattenChannel(c.B, a, uint32(bg[2])))
+				for x := 0; x < w; x++ {
+					ci := src.COffset(b.Min.X+x, y)
+					r, g, bl, _ := color.YCbCr{Y: yRow[x], Cb: src.Cb[ci], Cr: src.Cr[ci]}.RGBA()
+					dst[di] = byte((r + 128) / 257)
+					dst[di+1] = byte((g + 128) / 257)
+					dst[di+2] = byte((bl + 128) / 257)
+					di += 3
+				}
+			}
+		}
+	case *image.NRGBA:
+		flattenRGBA8(dst, src.Pix, src.Stride, b.Min.X-src.Rect.Min.X, b.Min.Y-src.Rect.Min.Y, w, h, bg, false)
+	case *image.RGBA:
+		flattenRGBA8(dst, src.Pix, src.Stride, b.Min.X-src.Rect.Min.X, b.Min.Y-src.Rect.Min.Y, w, h, bg, true)
+	case *image.Paletted:
+		pal := make([][3]byte, len(src.Palette))
+		for i, pc := range src.Palette {
+			c := color.NRGBA64Model.Convert(pc).(color.NRGBA64)
+			a16 := uint32(c.A)
+			pal[i] = [3]byte{
+				flattenChannel(c.R, a16, bgR),
+				flattenChannel(c.G, a16, bgG),
+				flattenChannel(c.B, a16, bgB),
+			}
+		}
+		di := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			si := src.PixOffset(b.Min.X, y)
+			for _, idx := range src.Pix[si : si+w] {
+				rgb := pal[idx]
+				dst[di], dst[di+1], dst[di+2] = rgb[0], rgb[1], rgb[2]
+				di += 3
+			}
+		}
+	default:
+		di := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				c := color.NRGBA64Model.Convert(img.At(x, y)).(color.NRGBA64)
+				a := uint32(c.A)
+				if grayOnly {
+					dst[di] = flattenChannel(c.R, a, bgR)
+					di++
+				} else {
+					dst[di] = flattenChannel(c.R, a, bgR)
+					dst[di+1] = flattenChannel(c.G, a, bgG)
+					dst[di+2] = flattenChannel(c.B, a, bgB)
+					di += 3
+				}
 			}
 		}
 	}
-	return buf.Bytes()
+	return out
+}
+
+// flattenRGBA8 flattens an 8-bit 4-channel RGBA (premul=true) or NRGBA
+// (premul=false) pixel buffer onto bg into dst (3 bytes per pixel).
+func flattenRGBA8(dst, pix []byte, stride, offX, offY, w, h int, bg [3]byte, premul bool) {
+	bgR, bgG, bgB := uint32(bg[0]), uint32(bg[1]), uint32(bg[2])
+	di := 0
+	for y := 0; y < h; y++ {
+		si := (offY+y)*stride + offX*4
+		row := pix[si : si+w*4]
+		for x := 0; x < len(row); x += 4 {
+			a := row[x+3]
+			if a == 255 {
+				dst[di], dst[di+1], dst[di+2] = row[x], row[x+1], row[x+2]
+			} else if a == 0 {
+				dst[di], dst[di+1], dst[di+2] = bg[0], bg[1], bg[2]
+			} else {
+				var r, g, bl, a16 uint32
+				if premul {
+					r, g, bl, a16 = color.RGBA{R: row[x], G: row[x+1], B: row[x+2], A: a}.RGBA()
+				} else {
+					r, g, bl, a16 = color.NRGBA{R: row[x], G: row[x+1], B: row[x+2], A: a}.RGBA()
+				}
+				dst[di] = flattenChannel(uint16((r*0xffff)/a16), a16, bgR)
+				dst[di+1] = flattenChannel(uint16((g*0xffff)/a16), a16, bgG)
+				dst[di+2] = flattenChannel(uint16((bl*0xffff)/a16), a16, bgB)
+			}
+			di += 3
+		}
+	}
 }
 
 // flattenChannel composites one non-premultiplied 16-bit channel

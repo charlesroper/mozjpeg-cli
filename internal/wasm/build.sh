@@ -69,7 +69,7 @@ tar -xzf "$work/mozjpeg.tar.gz" -C "$work"
 
 sdk="$work/wasi-sdk-${WASI_SDK_VERSION}-${WASI_SDK_ARCH}-linux"
 cmake="$work/cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}/bin/cmake"
-# Single-threaded WASI Preview 1 only (wazero has no threads): no SIMD, no
+# Single-threaded WASI Preview 1 only (wazy has no threads): no SIMD, no
 # shared libs, no PNG input (the Go wrapper feeds PPM), no TurboJPEG API.
 "$cmake" -S "$work/mozjpeg-${MOZJPEG_VERSION#v}" -B "$work/build" \
   -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk-p1.cmake" \

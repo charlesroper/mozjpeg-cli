@@ -92,7 +92,7 @@ cmd/mozjpeg/main.go        flag parsing and process exit
 internal/cli/              usage, validation, output naming
 internal/encode/           decode, PPM staging, wasm invocation
 internal/jpegmeta/         APP segment copy, orientation, ICC handling
-internal/wasm/             embedded wasm modules and wazero runner
+internal/wasm/             embedded wasm modules and wazy runner
 testdata/                  small image fixtures
 ```
 
@@ -130,7 +130,8 @@ Because the Go wrapper already decodes the input in memory, pixels are piped to 
 
 ### WebAssembly runner
 
-- Use `github.com/tetratelabs/wazero` version 1.10.1, the version already exercised by picrunch.
+- Use `github.com/samyfodil/wazy` version 0.10.0 on the `wazero`-compatible API subset (ADR 0005, superseding ADR 0001's runtime choice).
+- Persist compiled machine code under `<os.UserCacheDir()>/mozjpeg/wasm-cache`, falling back silently to in-memory compilation if the cache directory cannot be used.
 - Instantiate WASI Preview 1 with `wasi_snapshot_preview1`.
 - Compile the embedded module once per process and instantiate a fresh module per encode.
 - Set `WithArgs`, `WithStdin`, `WithStdout` and `WithStderr` explicitly.
