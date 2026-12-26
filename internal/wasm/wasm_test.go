@@ -214,12 +214,23 @@ func TestDiskCompilationCachePopulatesReusesAndFallsBack(t *testing.T) {
 	}
 
 	// Corrupt cache entries fall back silently to in-memory compilation.
+	// Mirror the versioned cache layout in a fresh directory because wazy
+	// mmaps cache entries on Windows (where overwriting an open mapping fails).
+	corruptDir := filepath.Join(t.TempDir(), "corrupt-cache")
 	for _, p := range cacheFilePaths {
-		if err := os.WriteFile(p, []byte("corrupt-cache-entry"), 0o644); err != nil {
+		rel, err := filepath.Rel(cacheDir, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(corruptDir, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("corrupt-cache-entry"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rCorrupt, err := newRunnerWithCacheDir(embedded, "cjpeg", cacheDir)
+	rCorrupt, err := newRunnerWithCacheDir(embedded, "cjpeg", corruptDir)
 	if err != nil {
 		t.Fatalf("corrupt-cache newRunnerWithCacheDir: %v", err)
 	}
